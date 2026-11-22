@@ -6,18 +6,18 @@ AERIVA menyediakan penilaian lingkungan dan rekomendasi waktu aktivitas luar rua
 
 ## Arsitektur
 
-Pada konfigurasi publik, Cloudflare Tunnel meneruskan request HTTPS ke Nginx, lalu Nginx meneruskannya ke FastAPI pada STB. FastAPI mengambil data prakiraan dari Open-Meteo dan peringatan cuaca resmi dari BMKG. Data akun disimpan di SQLite pada volume Docker. Aturan penilaian dipisahkan dari pengambilan data dan penanganan request HTTP.
+Cloudflare Tunnel menerima request HTTPS publik. Connector `cloudflared` yang berjalan sebagai service systemd di STB meneruskan request ke CasaOS Gateway pada `localhost:80`. Route AERIVA di CasaOS meneruskan `/api/v1/`, `/docs`, dan `/openapi.json` ke Nginx di `127.0.0.1:8082`. Nginx meneruskan request ke FastAPI.
 
-Core API dan gateway berjalan dalam container terpisah dengan batas memori masing-masing 256 MB dan 64 MB. Port `8082` pada gateway hanya dapat diakses melalui alamat loopback STB.
+FastAPI mengambil data prakiraan dari Open-Meteo dan peringatan cuaca resmi dari BMKG. Data akun disimpan di SQLite pada volume Docker. Core API dan Nginx berjalan dalam container terpisah dengan batas memori masing-masing 256 MB dan 64 MB. Port host `8082` terikat ke loopback STB dan diteruskan ke port `80` pada container Nginx.
 
 ## Akses dan dokumentasi API
 
 | Akses | Alamat |
 | --- | --- |
 | Gateway dari STB | `http://127.0.0.1:8082` |
-| Hostname publik yang direncanakan | `https://aeriva.stei.site` (tunnel belum aktif) |
-| Swagger UI | `/docs` |
-| Spesifikasi OpenAPI 3.1 | `/openapi.json` |
+| Base URL publik | [https://apayapapaya.stei.site](https://apayapapaya.stei.site/api/v1/health) |
+| Swagger UI | [https://apayapapaya.stei.site/docs](https://apayapapaya.stei.site/docs) |
+| Spesifikasi OpenAPI 3.1 | [https://apayapapaya.stei.site/openapi.json](https://apayapapaya.stei.site/openapi.json) |
 
 Swagger dan OpenAPI dapat dibaca tanpa autentikasi. Untuk akses antarlayanan, minta satu API key per kelompok kepada penanggung jawab AERIVA melalui kanal privat atau kontak di API Registry. Kirim key dengan header `X-API-Key` dan simpan di server integrasi, bukan di URL, log, repositori, atau APK. Aplikasi AERIVA menggunakan `Authorization: Bearer <token>` setelah login. Akun uji dapat dibuat dengan data fiktif.
 
@@ -38,6 +38,7 @@ Swagger dan OpenAPI dapat dibaca tanpa autentikasi. Untuk akses antarlayanan, mi
 Ketiga endpoint lingkungan menerima `lat` dan `lon` dalam koordinat WGS84 serta `start` dan `end` dalam ISO 8601 dengan zona waktu. Rentang bersifat inklusif di awal dan eksklusif di akhir. Gunakan waktu antara awal jam UTC saat ini dan akhir hari UTC kelima, dengan hari ini dihitung sebagai hari pertama.
 
 ```sh
+BASE_URL=https://apayapapaya.stei.site
 curl --fail-with-body -G "$BASE_URL/api/v1/environment/assessment" \
   -H "X-API-Key: $AERIVA_API_KEY" \
   --data-urlencode 'lat=-6.9175' \
@@ -46,7 +47,7 @@ curl --fail-with-body -G "$BASE_URL/api/v1/environment/assessment" \
   --data-urlencode "end=$END"
 ```
 
-Isi `BASE_URL` dengan URL gateway lokal jika pengujian dilakukan dari STB, atau dengan URL HTTPS setelah aktif. Isi `START` dan `END` dengan waktu awal dan akhir pengujian. Struktur response lengkap tersedia di Swagger UI. Nilai indikator `null` berarti data tidak tersedia.
+Siapkan `AERIVA_API_KEY` melalui kanal privat. Isi `START` dan `END` dengan waktu awal dan akhir pengujian. Untuk uji langsung dari STB, `BASE_URL` dapat diganti dengan `http://127.0.0.1:8082`. Struktur response lengkap tersedia di Swagger UI. Nilai indikator `null` berarti data tidak tersedia.
 
 ## Contoh response
 
@@ -133,4 +134,15 @@ docker compose -f compose.yaml -f compose.offline.yaml \
 curl -fsS http://127.0.0.1:8082/api/v1/health
 ```
 
-Core dan gateway terakhir terverifikasi berjalan di STB. Akses prakiraan langsung dan HTTPS publik belum terverifikasi. Sebelum mengaktifkan tunnel, periksa koneksi keluar dan sinkronisasi waktu STB. Arahkan tunnel ke `http://gateway:80`; port database tidak perlu dibuka.
+Connector publik diinstal melalui `apt` dan dikelola oleh systemd. Deployment ini tidak menggunakan profil `public` pada Docker Compose. Periksa alur request dari STB dan dari jaringan luar:
+
+```sh
+# Dari STB
+systemctl is-active cloudflared
+curl -fsS http://localhost:80/api/v1/health
+
+# Dari jaringan luar
+curl -fsS https://apayapapaya.stei.site/api/v1/health
+```
+
+Jika health di port `8082` berhasil tetapi port `80` mengembalikan `404`, periksa route CasaOS. Setelah reboot STB, cek kembali health publik, Swagger UI, dan OpenAPI.
