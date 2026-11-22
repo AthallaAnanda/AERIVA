@@ -30,6 +30,31 @@ class Session(BaseModel):
     expires_in: int
 
 
+class ErrorDetail(BaseModel):
+    code: str
+    message: str
+
+
+class ErrorResponse(BaseModel):
+    error: ErrorDetail
+
+
+def documented_error(code, message, headers=None):
+    return {"model": ErrorResponse, "description": message, "headers": headers or {},
+            "content": {"application/json": {"example": {"error": {"code": code, "message": message}}}}}
+
+
+INVALID = documented_error("INVALID_REQUEST", "Parameter atau isi request tidak valid.")
+UNAVAILABLE = documented_error("SOURCE_UNAVAILABLE", "Sumber atau database sementara tidak tersedia.")
+RATE_LIMITED = documented_error("RATE_LIMITED", "Terlalu banyak permintaan.", {
+    "Retry-After": {"description": "Waktu tunggu sebelum mencoba lagi, dalam detik.",
+                    "schema": {"type": "integer", "minimum": 1}},
+})
+# FastAPI omits its implicit 422 when the schema documents a 4XX fallback.
+ACCOUNT_VALIDATION = {400: INVALID, 413: documented_error("INVALID_REQUEST", "Body terlalu besar."),
+                      "4XX": documented_error("HTTP_ERROR", "Request tidak dapat diproses.")}
+
+
 def create_app(forecast=None, clock=lambda: datetime.now(UTC), warning_provider=None):
     db = Database(environ.get("DATABASE_PATH", "./data/service.sqlite"))
     app, _, user, login, member_or_partner = platform("AERIVA Core API", db)
@@ -45,19 +70,28 @@ def create_app(forecast=None, clock=lambda: datetime.now(UTC), warning_provider=
     app.router.lifespan_context = lifespan
 
     @app.get("/api/health", include_in_schema=False)
-    @app.get("/api/v1/health")
+    @app.get("/api/v1/health", tags=["Operasional"], responses={503: UNAVAILABLE})
     def health():
         with db.transaction() as conn:
             conn.execute("SELECT 1 FROM account LIMIT 1")
         return {"status": "ok", "forecast_provider_configured": True}
 
-    @app.post("/api/v1/auth/register", status_code=201, response_model=Account)
+    @app.post("/api/v1/auth/register", status_code=201, response_model=Account, tags=["Akun"],
+              responses={**ACCOUNT_VALIDATION, 409: documented_error("ACCOUNT_EXISTS", "Email sudah terdaftar."),
+                         429: RATE_LIMITED, 503: UNAVAILABLE})
     def register(data: Register):
         return db.create_account(data)
 
-    app.post("/api/v1/auth/login", response_model=Session)(login)
+    app.post("/api/v1/auth/login", response_model=Session, tags=["Akun"], responses={
+        **ACCOUNT_VALIDATION, 401: documented_error("INVALID_CREDENTIALS", "Email atau kata sandi salah."),
+        429: RATE_LIMITED, 503: UNAVAILABLE,
+    })(login)
 
-    @app.get("/api/v1/auth/me", response_model=Account)
+    @app.get("/api/v1/auth/me", response_model=Account, tags=["Akun"], responses={
+        401: documented_error("INVALID_TOKEN", "Bearer token tidak valid.",
+                              {"WWW-Authenticate": {"schema": {"type": "string"}, "example": "Bearer"}}),
+        429: RATE_LIMITED, 503: UNAVAILABLE,
+    })
     def me(account=Depends(user)):
         with db.transaction() as conn:
             return dict(conn.execute("SELECT id,name,email FROM account WHERE id=?", (account["id"],)).fetchone())
@@ -77,22 +111,30 @@ def create_app(forecast=None, clock=lambda: datetime.now(UTC), warning_provider=
             raise Error(503, "SOURCE_UNAVAILABLE", "Tidak ada indikator prakiraan yang tersedia.")
         return result, period
 
-    partner_errors = {400: {"description": "INVALID_REQUEST"}, 401: {"description": "INVALID_API_KEY atau INVALID_TOKEN"},
-                      422: {"description": "OUT_OF_FORECAST_RANGE"}, 429: {"description": "RATE_LIMITED"},
-                      503: {"description": "SOURCE_UNAVAILABLE"}}
+    partner_auth_error = documented_error("INVALID_API_KEY", "Kirim X-API-Key yang valid.")
+    partner_auth_error["description"] = "API key atau Bearer token tidak valid."
+    partner_errors = {400: INVALID, 401: partner_auth_error,
+                      422: documented_error("OUT_OF_FORECAST_RANGE", "Rentang di luar horizon prakiraan."),
+                      429: RATE_LIMITED, 503: UNAVAILABLE}
 
-    @app.get("/api/v1/environment/assessment", dependencies=[Depends(member_or_partner)], responses=partner_errors)
+    @app.get("/api/v1/environment/assessment", tags=["API Mitra"],
+             dependencies=[Depends(member_or_partner)], responses=partner_errors)
     async def assessment(lat: Lat, lon: Lon, start: ISODateTime, end: ISODateTime) -> Assessment:
+        """Penilaian generik per periode. Gunakan waktu ISO 8601 berzona dan rentang `[start, end)`."""
         result, _ = await evaluate(lat, lon, start, end)
         return result
 
-    @app.get("/api/v1/environment/recommendations", dependencies=[Depends(member_or_partner)], responses=partner_errors)
+    @app.get("/api/v1/environment/recommendations", tags=["API Mitra"],
+             dependencies=[Depends(member_or_partner)], responses=partner_errors)
     async def recommendations(lat: Lat, lon: Lon, start: ISODateTime, end: ISODateTime) -> ActivityTimeRecommendation:
+        """Rekomendasi generik tanpa profil; memerlukan minimal dua periode dengan data lengkap."""
         result, period = await evaluate(lat, lon, start, end)
         return recommend(result, period)
 
-    @app.get("/api/v1/environment/planning-data", dependencies=[Depends(member_or_partner)], responses=partner_errors)
+    @app.get("/api/v1/environment/planning-data", tags=["Perencanaan Aplikasi"],
+             dependencies=[Depends(member_or_partner)], responses=partner_errors)
     async def planning_data(lat: Lat, lon: Lon, start: ISODateTime, end: ISODateTime) -> PlanningData:
+        """Snapshot netral untuk aplikasi. Sumber prakiraan dan BMKG yang gagal ditandai terpisah."""
         now, point = clock(), GeoPoint(lat, lon)
         period = forecast_period(start, end, now)
         slots, (warning_status, warnings) = await asyncio.gather(

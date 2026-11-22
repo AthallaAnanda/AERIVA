@@ -85,6 +85,21 @@ class API(TestCase):
         self.assertEqual(self.api.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
                          .json()["email"], user["email"])
 
+    def test_openapi_documents_runtime_validation_errors(self):
+        spec = self.api.get("/openapi.json").json()
+        for operation in ("register", "login"):
+            path = f"/api/v1/auth/{operation}"
+            responses = spec["paths"][path]["post"]["responses"]
+            self.assertNotIn("422", responses)
+            invalid = self.api.post(path, json={})
+            self.assertEqual(invalid.status_code, 400)
+            example = responses["400"]["content"]["application/json"]
+            self.assertEqual(example["schema"]["$ref"], "#/components/schemas/ErrorResponse")
+            self.assertEqual(example["example"]["error"]["code"], invalid.json()["error"]["code"])
+        assessment = spec["paths"][f"{BASE}/assessment"]["get"]
+        self.assertEqual(assessment["security"], [{"APIKeyHeader": []}, {"HTTPBearer": []}])
+        self.assertIn("Retry-After", assessment["responses"]["429"]["headers"])
+
     def test_forecast_cache_reuses_provider_snapshot(self):
         async def run():
             requests = []
