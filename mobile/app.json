@@ -1,0 +1,13 @@
+{
+  "expo": {
+    "name": "Aeriva",
+    "slug": "aeriva",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "plugins": [
+      ["expo-location", { "locationWhenInUsePermission": "Izinkan Aeriva menggunakan lokasi saat aplikasi dibuka untuk memilih kota prakiraan." }]
+    ],
+    "android": { "package": "com.aeriva.mobile" }
+  }
+}

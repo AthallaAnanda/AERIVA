@@ -1,0 +1,15 @@
+type Factor = 'air' | 'heat' | 'uv' | 'rain';
+type Levels = Partial<Record<Factor, number>>;
+export type Period = { start: string; end: string; levels: Levels; indicators: { type: string; value: number }[] };
+type Warning = { effective: string; expires: string };
+type Data = { resolution_minutes: number; rain_mode: string | null; periods: Period[]; warnings: Warning[] };
+export type ActivityKey = 'walking' | 'running' | 'cycling' | 'commuting' | 'general';
+type Score = { status: 'insufficient_data'; missing: Factor[] } | { status: 'partial' | 'available'; score: number; level: number; primary: Factor[]; missing: Factor[]; readings: { name: Factor; level: number; weight: number }[] };
+type Slot = { start: string; end: string; score: number; level: number };
+type Recommendation = { status: string; recommended?: Slot; alternative?: Slot | null; reasons?: string[] };
+type Window = { start: string; end: string; usual?: string };
+type Gear = { factor: Factor; id: string; label: string; reason: string };
+export function activityScore(levels: Levels, activity: ActivityKey, sensitivities?: Factor[]): Score;
+export function gearUp(period: Period, options?: { sensitivities?: Factor[]; warnings?: Warning[]; durationMinutes?: number }): Gear[];
+export function bestTime(data: Data, window: Window, options: { activity: ActivityKey; now: string; sensitivities?: Factor[] }): Recommendation;
+export function commuteWindow(data: Data, window: Window, options: { now: string; sensitivities?: Factor[] }): Recommendation;
