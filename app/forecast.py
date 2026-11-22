@@ -12,7 +12,10 @@ from .environment import ForecastSlot, INDICATORS, IndicatorReading
 WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
 AIR_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
 WEATHER = ("temperature", "apparent_temperature", "precipitation_probability", "uv_index")
-NAMES = {"temperature": "temperature_2m"}
+PLANNING_WEATHER = (*WEATHER, "rain", "showers", "relative_humidity", "weather_code")
+PLANNING_AIR = ("us_aqi", "pm2_5")
+NAMES = {"temperature": "temperature_2m", "relative_humidity": "relative_humidity_2m"}
+UNITS = {"rain_amount": "mm", "relative_humidity": "%", "weather_code": "WMO", "pm2_5": "µg/m³"}
 GRAIN = timedelta(hours=1)
 
 
@@ -45,7 +48,7 @@ class OpenMeteo:
                         value = series[i] if isinstance(series, list) and i < len(series) else None
                         if type(value) in (int, float) and isfinite(value):
                             if field in ("temperature", "apparent_temperature") or (
-                                value >= 0 and (field != "precipitation_probability" or value <= 100)
+                                value >= 0 and (field not in ("precipitation_probability", "relative_humidity") or value <= 100)
                             ):
                                 rows[instant][field] = value
                 fetched = datetime.now(UTC)
@@ -64,31 +67,47 @@ class OpenMeteo:
                 break
         return {}, None
 
-    async def slots(self, point, period):
+    async def slots(self, point, period, *, planning=False):
         start_day = period.start.date().isoformat()
-        end_day = (period.end - timedelta(microseconds=1)).date().isoformat()
+        # Rain is recorded at the END of the accumulation hour, including 00:00 on the next day.
+        last_start = (period.end - timedelta(microseconds=1)).replace(minute=0, second=0, microsecond=0)
+        end_day = last_start.date().isoformat()
+        weather_end = (last_start + GRAIN).date().isoformat() if planning else end_day
 
-        async def bounded_read(url, fields):
+        async def bounded_read(url, fields, through):
             try:
                 async with asyncio.timeout(8):
-                    return await self.read(url, fields, point, start_day, end_day)
+                    return await self.read(url, fields, point, start_day, through)
             except TimeoutError:
                 return {}, None
 
-        weather, air = await asyncio.gather(bounded_read(WEATHER_URL, WEATHER), bounded_read(AIR_URL, ("us_aqi",)))
+        weather, air = await asyncio.gather(
+            bounded_read(WEATHER_URL, PLANNING_WEATHER if planning else WEATHER, weather_end),
+            bounded_read(AIR_URL, PLANNING_AIR if planning else ("us_aqi",), end_day),
+        )
         instant = period.start.replace(minute=0, second=0, microsecond=0)
         slots = []
         while instant < period.end:
             readings = []
             for fields, (rows, fetched), source in (
-                (WEATHER, weather, "Open-Meteo Weather"), (("us_aqi",), air, "Open-Meteo Air Quality"),
+                ((*WEATHER, "rain_amount", "relative_humidity", "weather_code") if planning else WEATHER,
+                 weather, "Open-Meteo Weather"),
+                (PLANNING_AIR if planning else ("us_aqi",), air,
+                 "Open-Meteo / CAMS Air Quality" if planning else "Open-Meteo Air Quality"),
             ):
                 for field in fields:
-                    value = rows.get(instant, {}).get(field)
-                    unit = INDICATORS[field][0] if field in INDICATORS else "°C"
+                    # Keep legacy contract alignment unchanged. Planning also aligns preceding-hour probability.
+                    sample_at = instant + GRAIN if planning and field in ("rain_amount", "precipitation_probability") else instant
+                    sample = rows.get(sample_at, {})
+                    value = sample.get(field)
+                    if field == "rain_amount" and "rain" in sample and "showers" in sample:
+                        value = sample["rain"] + sample["showers"]
+                    unit = INDICATORS[field][0] if field in INDICATORS else UNITS.get(field, "°C")
                     readings.append(IndicatorReading(field, value, unit, "available" if value is not None else
                                                      "unavailable", source if value is not None else None,
                                                      fetched if value is not None else None))
-            slots.append(ForecastSlot(max(instant, period.start), min(instant + GRAIN, period.end), readings))
+            start, end = ((instant, instant + GRAIN) if planning else
+                          (max(instant, period.start), min(instant + GRAIN, period.end)))
+            slots.append(ForecastSlot(start, end, readings))
             instant += GRAIN
         return slots

@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from os import environ
@@ -7,8 +8,10 @@ import httpx
 from fastapi import Depends, Query
 from pydantic import BaseModel, EmailStr
 
+from .bmkg import BMKG
 from .environment import ActivityTimeRecommendation, Assessment, ForecastPeriod, GeoPoint, assess, recommend
 from .forecast import OpenMeteo
+from .planning import PlanningData, to_planning_slot
 from .platform import Database, Error, ISODateTime, Register, platform, window
 
 Lat = Annotated[float, Query(ge=-90, le=90)]
@@ -27,7 +30,7 @@ class Session(BaseModel):
     expires_in: int
 
 
-def create_app(forecast=None, clock=lambda: datetime.now(UTC)):
+def create_app(forecast=None, clock=lambda: datetime.now(UTC), warning_provider=None):
     db = Database(environ.get("DATABASE_PATH", "./data/service.sqlite"))
     app, _, user, login, member_or_partner = platform("AERIVA Core API", db)
 
@@ -36,6 +39,7 @@ def create_app(forecast=None, clock=lambda: datetime.now(UTC)):
         db.initialize()
         async with httpx.AsyncClient(timeout=3.5, limits=httpx.Limits(max_connections=12)) as client:
             app.state.forecast = forecast if forecast is not None else OpenMeteo(client)
+            app.state.warnings = warning_provider if warning_provider is not None else BMKG(client)
             yield
 
     app.router.lifespan_context = lifespan
@@ -58,14 +62,16 @@ def create_app(forecast=None, clock=lambda: datetime.now(UTC)):
         with db.transaction() as conn:
             return dict(conn.execute("SELECT id,name,email FROM account WHERE id=?", (account["id"],)).fetchone())
 
-    async def evaluate(lat, lon, start, end):
-        now = clock()
+    def forecast_period(start, end, now):
         start, end = window(start, end, 5)
         if start < now.replace(minute=0, second=0, microsecond=0) or end > (
             now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=5)
         ):
             raise Error(422, "OUT_OF_FORECAST_RANGE", "Gunakan jam saat ini sampai akhir hari UTC ke-5 (inklusif hari ini).")
-        point, period = GeoPoint(lat, lon), ForecastPeriod(start, end)
+        return ForecastPeriod(start, end)
+
+    async def evaluate(lat, lon, start, end):
+        point, period = GeoPoint(lat, lon), forecast_period(start, end, clock())
         result = assess(point, await app.state.forecast.slots(point, period), clock())
         if result.data_status == "unavailable":
             raise Error(503, "SOURCE_UNAVAILABLE", "Tidak ada indikator prakiraan yang tersedia.")
@@ -84,5 +90,17 @@ def create_app(forecast=None, clock=lambda: datetime.now(UTC)):
     async def recommendations(lat: Lat, lon: Lon, start: ISODateTime, end: ISODateTime) -> ActivityTimeRecommendation:
         result, period = await evaluate(lat, lon, start, end)
         return recommend(result, period)
+
+    @app.get("/api/v1/environment/planning-data", dependencies=[Depends(member_or_partner)], responses=partner_errors)
+    async def planning_data(lat: Lat, lon: Lon, start: ISODateTime, end: ISODateTime) -> PlanningData:
+        now, point = clock(), GeoPoint(lat, lon)
+        period = forecast_period(start, end, now)
+        slots, (warning_status, warnings) = await asyncio.gather(
+            app.state.forecast.slots(point, period, planning=True),
+            app.state.warnings.warnings(point, period, now),
+        )
+        periods = [to_planning_slot(slot) for slot in slots]
+        return PlanningData(point, clock(), "UTC", "B" if any(p.levels["rain"] is not None for p in periods) else None,
+                            60, warning_status, warnings, periods)
 
     return app
