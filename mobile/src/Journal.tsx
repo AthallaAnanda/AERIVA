@@ -25,7 +25,8 @@ export function confirmLocal(title: string, body: string, action: () => void) {
   }
 }
 
-export function Journal({ profile, update }: { profile: ProfileData; update: Update }) {
+export function Journal({ profile, update, openPlan }: { profile: ProfileData; update: Update; openPlan: () => void }) {
+  const [tab, setTab] = useState<'upcoming' | 'logged'>('upcoming');
   const prefs = profile.preferences!;
   const [view, setView] = useState<'main' | 'form' | 'checkin' | 'exposure' | 'pattern'>('main');
   const [id, setId] = useState<string>();
@@ -78,8 +79,24 @@ export function Journal({ profile, update }: { profile: ProfileData; update: Upd
   }
   return <Page top backgroundColor={color.white}>
     <Brand />
-    <Title title={{ main: 'Jurnal', form: id ? 'Ubah sesi' : 'Catat sesi luar ruang', checkin: 'Bagaimana rasanya?', exposure: 'Estimasi paparan', pattern: 'Pola kenyamanan' }[view]} />
+    <Title title={{ main: 'Activities', form: id ? 'Ubah sesi' : 'Catat sesi luar ruang', checkin: 'Bagaimana rasanya?', exposure: 'Estimasi paparan', pattern: 'Pola kenyamanan' }[view]} />
     {view === 'main' && <>
+      <View style={ui.row}>
+        <View style={ui.grow}><Action label="Upcoming" secondary={tab !== 'upcoming'} onPress={() => setTab('upcoming')} /></View>
+        <View style={ui.grow}><Action label="Logged" secondary={tab !== 'logged'} onPress={() => setTab('logged')} /></View>
+      </View>
+      {tab === 'upcoming' ? <>
+        <Action label="Plan activity" onPress={openPlan} />
+        <Section title="Upcoming">
+          {!(profile.plans ?? []).length && <Message>Belum ada rencana. Pilih Plan activity untuk menyimpan waktu yang disarankan.</Message>}
+          {(profile.plans ?? []).map(plan => <View key={plan.id} style={ui.card}>
+            <Text style={ui.heading}>{plan.activity}</Text>
+            <Message>{localDay(plan.start)} - {localClock(plan.start)}–{localClock(plan.end)} WIB - {plan.city}</Message>
+            {plan.end <= Date.now() && <Action label="Catat sesi dari rencana" onPress={() => edit(undefined, plan)} secondary />}
+            <Action label="Hapus rencana" onPress={() => confirmLocal('Hapus rencana?', 'Rencana ini akan dihapus dari perangkat.', () => update(current => ({ plans: (current.plans ?? []).filter(item => item.id !== plan.id) })))} secondary />
+          </View>)}
+        </Section>
+      </> : <>
       <View style={[ui.card, { backgroundColor: color.peach }]}>
         <Text style={ui.heading}>Catatan luar ruang</Text>
         <Message>Catat aktivitas untuk memahami paparan dan kenyamananmu. Riwayat tetap di perangkat ini.</Message>
@@ -118,6 +135,7 @@ export function Journal({ profile, update }: { profile: ProfileData; update: Upd
           <Action label="Hapus sesi" onPress={() => confirmLocal('Hapus sesi?', 'Check-in pada sesi ini juga akan terhapus.', () => update(current => ({ sessions: current.sessions.filter(item => item.id !== row.id) })))} secondary />
         </View>)}
       </Section>
+      </>}
     </>}
     {view === 'form' && <>
       <Field label="Tanggal" placeholder="2026-11-22" value={day} onChangeText={setDay} />
@@ -173,7 +191,7 @@ export function Journal({ profile, update }: { profile: ProfileData; update: Upd
         sessions: current.sessions.map(({ checkIn: _checkIn, ...row }) => row), adapt: false,
       })))} secondary />
     </>}
-    {error && <Message error>{error}</Message>}
+    {Boolean(error) && <Message error>{error}</Message>}
     {view !== 'main' && <Action label="Kembali ke jurnal" onPress={() => open('main')} secondary />}
   </Page>;
 }

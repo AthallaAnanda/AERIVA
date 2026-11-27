@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Linking, Text, View } from 'react-native';
+import { Linking, Pressable, ScrollView, Text, View } from 'react-native';
 import { BookOpen, MapPin } from 'lucide-react-native';
 import type { City } from './domain';
 import { Choice, Field, Message, Row } from './Controls';
@@ -59,14 +59,16 @@ export function Explore({ city, education = false }: { city: City; education?: b
         <View style={[ui.card, { backgroundColor: color.peach }]}><MapPin color={color.accent} /><Text style={ui.heading}>{facility.area}</Text><Message>Jarak, kontak, dan jam layanan belum diverifikasi.</Message></View>
         <Action label="Buka petunjuk arah" onPress={() => open(`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${facility.name}, ${city}`)}`)} />
       </>}
-      {error && <Message error>{error}</Message>}
+      {Boolean(error) && <Message error>{error}</Message>}
     </> : <>
-      <Title title={education ? 'Edukasi' : 'Faskes'} description={education ? 'Baca tentang udara, panas, dan aktivitas luar ruang.' : `Direktori untuk ${city}. Konfirmasi informasi sebelum berkunjung.`} />
+      <Title title={education ? 'Discover' : 'Facilities'} description={education ? 'Baca tentang udara, panas, dan aktivitas luar ruang.' : `Direktori untuk ${city}. Konfirmasi informasi sebelum berkunjung.`} />
       <Field label={education ? 'Cari judul artikel' : 'Cari nama faskes'} value={query} onChangeText={setQuery} placeholder={education ? 'Misalnya indeks UV' : 'Misalnya puskesmas'} />
-      <View accessibilityRole="radiogroup" accessibilityLabel={education ? 'Topik' : 'Kategori faskes'} style={{ gap: 6 }}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
         {(education ? ['Semua', ...articles.map(row => row.topic)] : categories).map(name =>
-          <Choice key={name} title={name} checked={name === filter} onPress={() => setFilter(name)} />)}
-      </View>
+          <Pressable key={name} accessibilityRole="radio" accessibilityState={{ checked: name === filter }} onPress={() => setFilter(name)} style={{ paddingHorizontal: 18, paddingVertical: 10, borderRadius: 24, backgroundColor: name === filter ? color.accent : color.pale }}>
+            <Text style={{ color: name === filter ? color.bg : color.ink, fontWeight: '600' }}>{name}</Text>
+          </Pressable>)}
+      </ScrollView>
       {items.length ? <View style={{ gap: 8 }}>{items.map(item => <Row key={item.title} title={item.title} description={item.subtitle} onPress={() => setSelected(item.title)} />)}</View>
         : <><Message>Tidak ada hasil untuk pencarian ini.</Message><Action label="Hapus filter" onPress={() => { setQuery(''); setFilter('Semua'); }} secondary /></>}
     </>}

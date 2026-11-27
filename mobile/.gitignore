@@ -1,4 +1,7 @@
 node_modules/
 .expo/
 dist/
+.expo-export-check/
+test-results/
+playwright-report/
 expo-env.d.ts

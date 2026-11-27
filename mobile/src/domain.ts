@@ -23,7 +23,9 @@ export const defaults: Preferences = {
   city: 'Bandung', activity: 'Jalan kaki', sensitivity: [], activeStart: '', activeEnd: '',
   departStart: '', departEnd: '', returnStart: '', returnEnd: '',
 };
+export type PlannedActivity = { id: string; activity: Activity; start: number; end: number; city: City };
 export type ProfileData = {
+  plans?: PlannedActivity[];
   name: string; preferences: Preferences | null; sessions: Session[];
   exposure: boolean; adapt: boolean; hidePattern: boolean;
   notifications: string[]; briefAt: string; quietStart: string; quietEnd: string;

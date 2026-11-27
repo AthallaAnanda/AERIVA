@@ -5,9 +5,9 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import Svg, { Circle, Path } from 'react-native-svg';
 
 export const color = {
-  bg: '#FBF8F2', white: '#FFFFFF', ink: '#262620', muted: '#625C53', line: '#E4DCD0',
-  accent: '#9B4128', pale: '#F5ECE0', peach: '#FFE1BD', lilac: '#EAE4F8',
-  mint: '#E2EEE3', error: '#A22E25',
+  bg: '#000000', white: '#000000', ink: '#FFFFFF', muted: '#A1A1A6', line: '#38383A',
+  accent: '#F5F5F7', pale: '#2C2C2E', peach: '#1C1C1E', lilac: '#1C1C1E',
+  mint: '#1C1C1E', error: '#FF6482',
 };
 
 export const ui = StyleSheet.create({
@@ -22,10 +22,10 @@ export const ui = StyleSheet.create({
   heading: { color: color.ink, fontSize: 21, fontWeight: '700', letterSpacing: -0.35 },
   body: { color: color.muted, fontSize: 15, lineHeight: 22 },
   small: { color: color.muted, fontSize: 13, lineHeight: 18 },
-  card: { padding: 16, backgroundColor: color.white, borderColor: color.line, borderWidth: 1, borderRadius: 20, gap: 10 },
+  card: { padding: 16, backgroundColor: color.peach, borderColor: color.line, borderWidth: 1, borderRadius: 20, gap: 10 },
   group: { backgroundColor: color.bg, borderRadius: 16, overflow: 'hidden' },
   groupDivider: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: color.line },
-  input: { minHeight: 50, paddingHorizontal: 14, backgroundColor: color.white, borderWidth: 1, borderColor: color.line, borderRadius: 12, fontSize: 17, color: color.ink },
+  input: { minHeight: 50, paddingHorizontal: 14, backgroundColor: color.peach, borderWidth: 1, borderColor: color.line, borderRadius: 12, fontSize: 17, color: color.ink },
   button: { minHeight: 50, borderRadius: 27, paddingHorizontal: 17, paddingVertical: 12, backgroundColor: color.accent, justifyContent: 'center' },
 });
 
@@ -42,21 +42,21 @@ export function Page({ children, standalone = false, top = false, contentStyle, 
 }
 
 export function Brand() {
-  return <Text style={ui.wordmark}>Aeriva</Text>;
+  return <Text style={ui.wordmark}>AERIVA</Text>;
 }
 
 export function Title({ label, title, description }: { label?: string; title: string; description?: string }) {
   return (
     <View style={{ gap: 5 }}>
-      {label && <Text style={ui.label}>{label}</Text>}
+      {Boolean(label) && <Text style={ui.label}>{label}</Text>}
       <Text accessibilityRole="header" style={ui.title}>{title}</Text>
-      {description && <Text style={ui.body}>{description}</Text>}
+      {Boolean(description) && <Text style={ui.body}>{description}</Text>}
     </View>
   );
 }
 
 export function Action({ label, onPress, secondary = false }: { label: string; onPress: () => void; secondary?: boolean }) {
-  const foreground = secondary ? color.accent : color.white;
+  const foreground = secondary ? color.ink : color.bg;
   return (
     <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => [
       ui.button, secondary && { backgroundColor: color.pale }, pressed && { opacity: 0.8 },

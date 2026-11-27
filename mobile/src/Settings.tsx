@@ -113,7 +113,7 @@ export function Settings({ email, profile, update, editPreferences, signOut, out
     </>}
     {view === 'about' && <Message>Aeriva membantu kamu memahami kondisi lingkungan dan merencanakan aktivitas luar ruang. Informasi bukan diagnosis atau penilaian keselamatan medis.</Message>}
     {view === 'sources' && <Message>Prakiraan dan skor menggunakan kumpulan data lokal untuk Bandung, Jakarta, dan Yogyakarta. Direktori faskes bukan data langsung. Referensi edukasi tersedia di setiap artikel. Faktor skor: {Object.values(factors).join(', ')}.</Message>}
-    {feedback && <Message>{feedback}</Message>}
+    {Boolean(feedback) && <Message>{feedback}</Message>}
     {view !== 'profile' && <Action label="Kembali ke profil" onPress={() => open('profile')} secondary />}
   </Page>;
 }

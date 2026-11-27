@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Text, View } from 'react-native';
+import { Image, Text, View } from 'react-native';
 import * as Location from 'expo-location';
 import { Activity, Bike, Footprints, MapPin, Sun } from 'lucide-react-native';
 import { activities, validateSignIn } from './ApiService';
@@ -34,14 +34,16 @@ export function Account({ exists, signIn }: { exists: (email: string) => boolean
     signIn(account, screen === 'register' ? name.trim() : undefined);
   };
   return <Page standalone backgroundColor={color.white}>
-    <Brand />
     {screen === 'welcome' ? <>
-      <Title title="Rencanakan harimu" description="Kenali kondisi di sekitarmu dan cari waktu yang lebih mendukung untuk beraktivitas." />
-      <View style={{ height: 200, borderRadius: 22, backgroundColor: color.peach }}><Landscape /></View>
+      <View style={{ alignItems: 'center', justifyContent: 'center', minHeight: 300, gap: 16 }}>
+        <Image source={require('../assets/aeriva-symbol-status.png')} resizeMode="contain" style={{ width: 104, height: 72 }} />
+        <Text style={{ color: color.ink, fontSize: 44, fontWeight: '700', letterSpacing: 5 }}>AERIVA</Text>
+        <Text style={[ui.body, { textAlign: 'center' }]}>Know your environment. Plan your day.</Text>
+      </View>
       <Action label="Buat akun" onPress={() => changeScreen('register')} />
       <Action label="Masuk" onPress={() => changeScreen('login')} secondary />
     </> : <>
-      <Title title={screen === 'login' ? 'Masuk' : screen === 'register' ? 'Buat akun' : 'Lupa kata sandi'} />
+      <Title title={screen === 'login' ? 'Welcome back' : screen === 'register' ? 'Create your account' : 'Reset your password'} description={screen === 'login' ? 'Log in to view your outlook.' : screen === 'register' ? 'Create an account to save your preferences.' : 'Enter your email to request a reset link.'} />
       {screen !== 'reset' && <Message>Gunakan email dan kata sandi fiktif. Sesi ini hanya berlaku di perangkat ini.</Message>}
       {screen === 'register' && <Field label="Nama lengkap" value={name} onChangeText={setName} />}
       <Field label="Email" value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" autoCorrect={false} />
@@ -50,7 +52,7 @@ export function Account({ exists, signIn }: { exists: (email: string) => boolean
         {screen === 'register' && <Field label="Konfirmasi kata sandi" value={confirm} onChangeText={setConfirm} secureTextEntry={!visible} />}
         <Choice title="Tampilkan kata sandi" checked={visible} onPress={() => setVisible(!visible)} multiple />
       </>}
-      {error && <Message error>{error}</Message>}
+      {Boolean(error) && <Message error>{error}</Message>}
       {resetReady && <Message>Permintaan tidak dikirim. Pengaturan ulang kata sandi melalui email belum tersedia.</Message>}
       <Action label={screen === 'login' ? 'Masuk' : screen === 'register' ? 'Buat akun' : 'Periksa alamat email'} onPress={submit} />
       {screen === 'login' && <><Action label="Lupa kata sandi" onPress={() => changeScreen('reset')} secondary /><Action label="Buat akun" onPress={() => changeScreen('register')} secondary /></>}
@@ -149,11 +151,11 @@ export function Setup({ initial = defaults, first, onSave }: { initial?: Prefere
     {step === 4 && <View style={ui.card}>
       <Text style={ui.heading}>{prefs.city} · {prefs.activity}</Text>
       <Text style={ui.body}>{prefs.sensitivity.map(key => sensitivities[key]).join(', ') || 'Tidak ada sensitivitas khusus.'}</Text>
-      {prefs.activeStart && <Text style={ui.body}>Aktivitas: {prefs.activeStart}–{prefs.activeEnd}</Text>}
-      {prefs.departStart && <Text style={ui.body}>Berangkat: {prefs.departStart}–{prefs.departEnd}</Text>}
-      {prefs.returnStart && <Text style={ui.body}>Pulang: {prefs.returnStart}–{prefs.returnEnd}</Text>}
+      {Boolean(prefs.activeStart) && <Text style={ui.body}>Aktivitas: {prefs.activeStart}–{prefs.activeEnd}</Text>}
+      {Boolean(prefs.departStart) && <Text style={ui.body}>Berangkat: {prefs.departStart}–{prefs.departEnd}</Text>}
+      {Boolean(prefs.returnStart) && <Text style={ui.body}>Pulang: {prefs.returnStart}–{prefs.returnEnd}</Text>}
     </View>}
-    {error && <Message error>{error}</Message>}
+    {Boolean(error) && <Message error>{error}</Message>}
     <Action label={step === 4 ? first ? 'Buka beranda' : 'Simpan preferensi' : 'Lanjutkan'} onPress={next} />
     {step > (first ? 0 : 1) && <Action label="Kembali" onPress={() => move(step - 1)} secondary />}
     {first && step === 0 && <Action label="Lewati pengantar" onPress={() => move(1)} secondary />}

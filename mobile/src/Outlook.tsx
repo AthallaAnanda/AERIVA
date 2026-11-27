@@ -8,6 +8,7 @@ import { getOutlook, time } from './ApiService';
 import type { Hour, Outlook } from './ApiService';
 import { localDay, localClock, factors } from './domain';
 import type { City, ProfileData } from './domain';
+import type { Update } from './local';
 import type { ForecastView } from './ForecastDetails';
 import { Message, Row, Section } from './Controls';
 import { levelLabels, recommendations, scoreFor } from './planning';
@@ -69,117 +70,58 @@ export function Today({ result, profile, openPlan, editLocation, explore }: {
   result: Result; profile: ProfileData; openPlan: () => void; editLocation: () => void; explore: (view: ForecastView, at?: number) => void;
 }) {
   const forecast = result.data?.hours ?? [];
-  const [selected, setSelected] = useState<number | null>(null);
-  const reading = forecast.find(item => item.at === selected) ?? forecast[0];
+  const [selectedDay, setSelectedDay] = useState<string | null>(null);
+  const days = [...new Set(forecast.map(hour => localDay(hour.at)))];
+  const day = selectedDay && days.includes(selectedDay) ? selectedDay : days[0];
+  const reading = forecast.find(hour => localDay(hour.at) === day);
   const plan = result.data && !result.stale ? recommendations(result.data, profile).recommended : undefined;
-  const score = reading && scoreFor(reading, profile);
-  const attention = score && score.status !== 'insufficient_data' ? score.primary.map(key => factors[key].toLowerCase()) : [];
-  const formattedDate = new Intl.DateTimeFormat('id-ID', { dateStyle: 'full', timeZone: 'Asia/Jakarta' });
   const city = profile.preferences!.city;
-
-  return (
-    <Page top backgroundColor={color.white} contentStyle={s.home}>
-      <View style={s.header}>
-        <View style={ui.between}>
-          <Brand />
-          <Pressable accessibilityRole="button" accessibilityLabel={`Ubah lokasi: ${city}`} onPress={editLocation} style={({ pressed }) => [s.location, pressed && { opacity: 0.7 }]}>
-            <MapPin size={14} color={color.accent} />
-            <Text style={s.subtitle}>{city}</Text>
-            <ChevronRight size={14} color={color.accent} />
-          </Pressable>
-        </View>
-        <Text accessibilityRole="header" style={ui.title}>Hari ini</Text>
-        <Text style={ui.body}>Halo, {profile.name}. {formattedDate.format(Date.now())}.</Text>
-      </View>
-      {!reading ? <ForecastState result={result} /> : <>
-        {result.stale && <View style={[ui.card, { backgroundColor: color.pale }]}>
-          <Message>Data tersimpan · {localDay(result.data!.updatedAt)} {localClock(result.data!.updatedAt)} WIB. Prakiraan ini mungkin sudah berubah.</Message>
-          <Action label="Muat ulang" onPress={result.retry} secondary />
-        </View>}
-        <View style={s.weather}>
-          <View style={s.weatherMain}>
-            <View style={s.weatherCopy}>
-              <Text style={s.forecastLabel}>Prakiraan {time(reading.hour)} WIB</Text>
-              <Text style={s.temperature}>{reading.temperature}°</Text>
-              <Text style={s.entryTitle}>{reading.sunny ? 'Cerah berawan' : 'Berawan'}</Text>
-            </View>
-            <View style={s.weatherArt} pointerEvents="none" aria-hidden>
-              {reading.sunny ? <Landscape /> : <CloudRain size={54} color={color.accent} strokeWidth={1.5} />}
-            </View>
-          </View>
-          <View style={s.weatherDetails}>
-            <View style={ui.row}>
-              <Droplets size={15} color={color.muted} />
-              <Text style={ui.small}>Peluang hujan {reading.rain}%</Text>
-            </View>
-            <Text style={ui.small}>UV {reading.uv}</Text>
-          </View>
-        </View>
-
-        {!result.stale && <View style={s.section}>
-          <Text accessibilityRole="header" style={ui.heading}>Rencanakan aktivitas</Text>
-          <Pressable accessibilityRole="button" onPress={openPlan} style={({ pressed }) => [
-            s.feature, pressed && { opacity: 0.82 },
-          ]}>
-            <PlanArtwork />
-            <View style={s.featureCopy}>
-              <Text style={ui.label}>Waktu yang disarankan</Text>
-              <Text style={s.planTime}>{plan ? windowLabel(plan.start, plan.end) : 'Belum tersedia'}</Text>
-              <Text style={ui.small}>{plan ? `${localDay(Date.parse(plan.start))} · berdasarkan kondisi lingkungan` : 'Lihat alasan dan data yang tersedia.'}</Text>
-              <View style={s.featureLink}>
-                <Text style={s.featureLinkText}>Lihat rencana</Text>
-                <ChevronRight size={14} color={color.accent} aria-hidden />
-              </View>
-            </View>
-          </Pressable>
-        </View>}
-        <Section title="Insight untukmu">
-          <View style={[ui.card, { backgroundColor: color.mint }]}>
-            <Text style={ui.heading}>{profile.preferences!.activity}</Text>
-            <Message>{result.stale ? 'Insight berdasarkan data tersimpan.' : attention.length ? `Pada jam terpilih, perhatikan ${attention.join(' dan ')}.` : 'Tidak ada faktor utama yang menonjol pada jam terpilih.'}</Message>
-            <Text style={ui.small}>{profile.preferences!.sensitivity.length || profile.adapt ? 'Skor mempertimbangkan preferensi yang kamu aktifkan.' : 'Belum ada sensitivitas khusus. Insight menggunakan aktivitas pilihanmu.'}</Text>
-          </View>
-          <Row title="Lihat skor aktivitas" description={score && score.status !== 'insufficient_data' ? `${score.score}/100 · ${levelLabels[score.level]}` : 'Data belum cukup'} onPress={() => explore('score', reading.at)} />
-          <Row title="Siapkan perlengkapan" onPress={() => explore('gear', reading.at)} />
-          <Row title="Lihat hujan dan perjalanan" description="Prakiraan per jam · Mode B" onPress={() => explore('rain', reading.at)} />
-        </Section>
-
-        <View style={s.section}>
-          <View style={ui.between}>
-            <Text accessibilityRole="header" style={[ui.heading, ui.grow]}>Prakiraan per jam</Text>
-            <Text style={ui.small}>{result.data?.timezone}</Text>
-          </View>
-          <View style={s.hourGroup}>
-            <ScrollView horizontal showsHorizontalScrollIndicator contentContainerStyle={{ gap: 4, padding: 8 }}>
-              {forecast.slice(0, 12).map(hour => (
-                <HourTile key={hour.at} hour={hour} active={hour.at === reading.at} onPress={() => setSelected(hour.at)} />
-              ))}
-            </ScrollView>
-          </View>
-          <Row title="Lihat prakiraan 48 jam" onPress={() => explore('forecast', reading.at)} />
-        </View>
-
-        <View style={s.section}>
-          <Text accessibilityRole="header" style={ui.heading}>Indikator lingkungan</Text>
-          <View style={ui.group}>
-            <View style={[ui.row, s.metric]}>
-              <Wind size={19} color={color.ink} />
-              <Text style={[ui.body, ui.grow]}>Kualitas udara</Text>
-              <Text style={s.entryTitle}>{reading.aqi} <Text style={ui.small}>US AQI</Text></Text>
-            </View>
-            <View style={[ui.row, s.metric, ui.groupDivider]}>
-              <Sun size={19} color={color.ink} />
-              <Text style={[ui.body, ui.grow]}>Indeks UV</Text>
-              <Text style={s.entryTitle}>{reading.uv}</Text>
-            </View>
-          </View>
-          <Row title="Lihat detail indikator" onPress={() => explore('indicator', reading.at)} />
-          <Text style={ui.small}>Prakiraan dapat berubah. Gunakan bersama kondisi di sekitarmu.</Text>
-          <Text style={ui.small}>Sumber: data prakiraan lokal · {localDay(result.data!.updatedAt)} {localClock(result.data!.updatedAt)} WIB.</Text>
-        </View>
-      </>}
-    </Page>
-  );
+  const nextPlan = (profile.plans ?? []).filter(item => item.end > Date.now()).sort((a, b) => a.start - b.start)[0];
+  const metrics = reading ? [
+    { label: 'Air quality', value: String(reading.aqi), unit: 'US AQI', tint: '#3AE9E7', icon: Wind, view: 'indicator' as const },
+    { label: 'Temperature', value: String(reading.temperature), unit: '\u00b0C', tint: '#FF8A3D', icon: Sun, view: 'indicator' as const },
+    { label: 'UV index', value: String(reading.uv), unit: '', tint: '#C9BCF4', icon: Sun, view: 'indicator' as const },
+    { label: 'Rain chance', value: String(reading.rain), unit: '%', tint: '#52B4F9', icon: CloudRain, view: 'rain' as const },
+  ] : [];
+  return <Page top backgroundColor={color.bg} contentStyle={s.home}>
+    <View style={ui.between}>
+      <Text accessibilityRole="header" style={ui.title}>Daily outlook</Text>
+      <View style={s.avatar}><Text style={ui.heading}>{profile.name.slice(0, 1).toUpperCase()}</Text></View>
+    </View>
+    <Pressable accessibilityRole="button" accessibilityLabel={`Ubah lokasi: ${city}`} onPress={editLocation} style={ui.row}>
+      <MapPin size={16} color={color.muted} /><Text style={ui.body}>{city}</Text><ChevronRight size={16} color={color.muted} />
+    </Pressable>
+    <Text style={ui.small}>Data contoh lokal - bukan prakiraan langsung</Text>
+    {!reading ? <ForecastState result={result} /> : <>
+      {result.stale && <View style={ui.card}><Message>Data tersimpan mungkin sudah berubah.</Message><Action label="Muat ulang" onPress={result.retry} secondary /></View>}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 12 }}>
+        {days.map(item => {
+          const hour = forecast.find(entry => localDay(entry.at) === item)!;
+          const active = item === day;
+          return <Pressable key={item} onPress={() => setSelectedDay(item)} accessibilityRole="button" accessibilityState={{ selected: active }} style={s.dateItem}>
+            <Text style={ui.small}>{new Intl.DateTimeFormat('en', { weekday: 'short', timeZone: 'Asia/Jakarta' }).format(hour.at)}</Text>
+            <View style={[s.dateCircle, active && { backgroundColor: color.accent }]}><Text style={[s.dateNumber, active && { color: color.bg }]}>{new Intl.DateTimeFormat('en', { day: 'numeric', timeZone: 'Asia/Jakarta' }).format(hour.at)}</Text></View>
+          </Pressable>;
+        })}
+      </ScrollView>
+      <View style={ui.between}><Text style={ui.heading}>Next activity</Text><Pressable onPress={openPlan} accessibilityRole="button" style={s.planButton}><Text style={{ color: color.bg, fontWeight: '700' }}>Plan activity</Text></Pressable></View>
+      <Pressable onPress={openPlan} accessibilityRole="button" style={[ui.card, ui.between]}>
+        <View style={ui.grow}><Text style={ui.heading}>{nextPlan ? nextPlan.activity : 'Belum ada rencana'}</Text><Text style={ui.body}>{nextPlan ? `${localDay(nextPlan.start)} ${localClock(nextPlan.start)} - ${localClock(nextPlan.end)} WIB` : 'Pilih waktu untuk aktivitas berikutnya'}</Text></View><ChevronRight color={color.muted} size={20} />
+      </Pressable>
+      <View style={s.metricGrid}>{metrics.map(metric => <Pressable key={metric.label} accessibilityRole="button" onPress={() => explore(metric.view, reading.at)} style={s.metricCard}>
+        <View style={ui.between}><metric.icon size={20} color={metric.tint} /><ChevronRight size={16} color={color.muted} /></View>
+        <Text style={ui.body}>{metric.label}</Text>
+        <Text style={[s.metricValue, { color: metric.tint }]}>{metric.value}<Text style={ui.small}> {metric.unit}</Text></Text>
+        <Text style={ui.small}>Contoh - {time(reading.hour)} WIB</Text>
+      </Pressable>)}</View>
+      <Section title="Rain & commute"><Row title="Lihat hujan dan perjalanan" description="Prakiraan per jam" onPress={() => explore('rain', reading.at)} /></Section>
+      <Section title="More about your outlook">
+        <Row title="Lihat skor aktivitas" onPress={() => explore('score', reading.at)} />
+        <Row title="Siapkan perlengkapan" onPress={() => explore('gear', reading.at)} />
+        <Row title="Lihat prakiraan 48 jam" onPress={() => explore('forecast', reading.at)} />
+      </Section>
+    </>}
+  </Page>;
 }
 
 function PlanArtwork() {
@@ -214,7 +156,7 @@ function HourTile({ hour, active, onPress }: { hour: Hour; active: boolean; onPr
   );
 }
 
-export function Plan({ result, profile, openGear }: { result: Result; profile: ProfileData; openGear: (at?: number) => void }) {
+export function Plan({ result, profile, update, onSaved, openGear }: { result: Result; profile: ProfileData; update: Update; onSaved: () => void; openGear: (at?: number) => void }) {
   const forecast = result.data?.hours ?? [];
   const activity = profile.preferences!.activity;
   const recommendation = result.data && !result.stale ? recommendations(result.data, profile) : null;
@@ -231,6 +173,11 @@ export function Plan({ result, profile, openGear }: { result: Result; profile: P
             <Text style={ui.small}>{localDay(Date.parse(plan.start))} · {plan.score}/100 · {levelLabels[plan.level]}</Text>
           </View>
         </View>
+        <Action label="Simpan rencana" onPress={() => {
+          const start = Date.parse(plan.start), end = Date.parse(plan.end);
+          update(current => ({ plans: [...(current.plans ?? []), { id: String(Date.now()), activity: current.preferences!.activity, city: current.preferences!.city, start, end }] }));
+          onSaved();
+        }} />
         <View style={s.section}>
           <Text accessibilityRole="header" style={ui.heading}>Kenapa waktu ini?</Text>
           <View style={[ui.card, ui.group]}>
@@ -255,7 +202,15 @@ export function Plan({ result, profile, openGear }: { result: Result; profile: P
 }
 
 const s = StyleSheet.create({
-  home: { gap: 24, paddingTop: 20 },
+  home: { gap: 18, paddingTop: 20 },
+  avatar: { width: 42, height: 42, borderRadius: 21, backgroundColor: color.pale, alignItems: 'center', justifyContent: 'center' },
+  dateItem: { alignItems: 'center', gap: 8, minWidth: 42 },
+  dateCircle: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },
+  dateNumber: { color: color.ink, fontWeight: '700', fontSize: 16 },
+  planButton: { backgroundColor: color.accent, borderRadius: 22, paddingHorizontal: 16, minHeight: 42, justifyContent: 'center' },
+  metricGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  metricCard: { width: '48%', flexGrow: 1, minHeight: 152, borderRadius: 16, backgroundColor: color.peach, padding: 16, gap: 10 },
+  metricValue: { fontSize: 32, fontWeight: '700', letterSpacing: -1 },
   header: { gap: 6 },
   location: { flexDirection: 'row', alignItems: 'center', gap: 5, minHeight: 44, paddingHorizontal: 8 },
   subtitle: { color: color.muted, fontSize: 14 },

@@ -22,7 +22,7 @@ export function Row({ title, description, onPress }: { title: string; descriptio
   ]}>
     <View style={ui.grow}>
       <Text style={s.label}>{title}</Text>
-      {description && <Text style={ui.small}>{description}</Text>}
+      {Boolean(description) && <Text style={ui.small}>{description}</Text>}
     </View>
     <ChevronRight size={18} color={color.accent} />
   </Pressable>;
