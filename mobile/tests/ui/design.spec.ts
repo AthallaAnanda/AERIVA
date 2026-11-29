@@ -9,6 +9,7 @@ const profile = {
 };
 test.beforeEach(async ({ context }) => {
   await context.addInitScript(value => {
+    if (window.top !== window) return;
     if (!localStorage.getItem('aeriva:profile:v1')) localStorage.setItem('aeriva:profile:v1', JSON.stringify(value));
   }, { email: 'rani@aeriva.app', profiles: { 'rani@aeriva.app': profile } });
 });
@@ -64,6 +65,46 @@ test('facility search and filters are usable', async ({ page }) => {
   await expect(page.getByTestId('pen-Fwzq6')).toHaveCount(0);
   await page.getByLabel('Search name or area', { exact: true }).fill('no matching facility');
   await expect(page.getByTestId('pen-AC41k')).toHaveCount(0);
+});
+
+test('facility details follow the selected facility', async ({ page }) => {
+  await page.goto('/?screen=YHaku');
+  await page.getByRole('button', { name: /Puskesmas Taman Selatan/ }).click();
+  await expect(page.getByText('Puskesmas Taman Selatan', { exact: true }).last()).toBeVisible();
+  await expect(page.getByText('Jl. Melati Selatan 8, Kebayoran Baru, Jakarta Selatan')).toBeVisible();
+  await expect(page.getByText('+62 21 555 0182')).toHaveCount(0);
+});
+
+test('articles without supplied content do not show the PM2.5 article', async ({ page }) => {
+  await page.goto('/?screen=BIrEz');
+  await page.getByRole('button', { name: /Sun protection for a lunch walk/ }).click();
+  await expect(page.getByText('This article is coming soon.')).toBeVisible();
+  await expect(page.getByText('PM2.5 refers to fine airborne particles', { exact: false })).not.toBeVisible();
+});
+
+test('selected dates show their own plans and sessions', async ({ page }) => {
+  await page.goto('/?screen=I4T1y');
+  await page.getByTestId('pen-sq6ow').click();
+  await expect(page.getByText('No planned activities for this date.')).toBeVisible();
+  await page.getByRole('button', { name: 'Plan activity', exact: true }).click();
+  await page.getByRole('button', { name: 'Save plan', exact: true }).click();
+  await expect(page.getByText('No planned activities for this date.')).toHaveCount(0);
+  await expect(page.getByTestId('pen-qcf22').getByText('Running')).toBeVisible();
+  await page.getByTestId('pen-R2x1uN').click();
+  await expect(page.getByTestId('pen-qcf22').getByText('No planned activities for this date.')).toBeVisible();
+  await page.getByRole('button', { name: 'Logged', exact: true }).click();
+  await page.getByTestId('pen-HGLI9').click();
+  await page.getByTestId('pen-N4mauH').click();
+  await expect(page.locator('[data-testid="pen-KUcwf"]:visible')).toContainText('25 Sep 2026');
+  await expect(page.locator('[data-testid="pen-o93Knc"]:visible').getByText('No sessions for this date.')).toBeVisible();
+  await page.getByRole('button', { name: 'Log', exact: true }).click();
+  await page.getByLabel('Actual start', { exact: true }).fill('12:00');
+  await page.getByLabel('Actual end', { exact: true }).fill('12:30');
+  await page.getByRole('button', { name: 'Save session', exact: true }).click();
+  await expect(page.locator('[data-testid="pen-o93Knc"]:visible').getByText('12:00–12:30 · Jakarta')).toBeVisible();
+  await page.getByRole('button', { name: /Running 12:00–12:30/ }).click();
+  await expect(page.getByText('Conditions unavailable for this time and area.')).toBeVisible();
+  await expect(page.getByText(/25 Sep 2026 · 12:00–12:30/)).toBeVisible();
 });
 
 test('design images load and fill their intended frames', async ({ page }) => {

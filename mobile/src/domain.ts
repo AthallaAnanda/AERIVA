@@ -1,7 +1,7 @@
 import type { Activity, Hour } from './ApiService';
 
 export const cities = ['Bandung', 'Jakarta', 'Yogyakarta'] as const;
-export type City = typeof cities[number];
+export type City = string;
 export const sensitivities = { air: 'Polusi atau debu', heat: 'Cuaca panas', uv: 'Sinar matahari' };
 export type Sensitivity = keyof typeof sensitivities;
 export const comfortRatings = ['Nyaman', 'Cukup', 'Kurang nyaman'] as const;
@@ -13,8 +13,8 @@ export const gearLabels: Record<string, string> = {
 };
 export const factors = { air: 'Kualitas udara', heat: 'Panas', uv: 'UV', rain: 'Hujan' };
 export type Factor = keyof typeof factors;
-type CheckIn = { rating: typeof comfortRatings[number]; tags: string[]; levels: Record<Factor, number> };
-export type Session = { id: string; activity: Activity; city: City; start: number; end: number; exposure: [number, number, number] | null; checkIn?: CheckIn };
+type CheckIn = { rating: typeof comfortRatings[number]; tags: string[]; levels: Record<Factor, number> | null };
+export type Session = { id: string; activity: Activity; city: City; location?: { latitude: number; longitude: number }; start: number; end: number; exposure: [number, number, number] | null; checkIn?: CheckIn };
 export type Preferences = {
   city: City; activity: Activity; sensitivity: Sensitivity[]; activeStart: string; activeEnd: string;
   departStart: string; departEnd: string; returnStart: string; returnEnd: string;
@@ -23,9 +23,10 @@ export const defaults: Preferences = {
   city: 'Bandung', activity: 'Jalan kaki', sensitivity: [], activeStart: '', activeEnd: '',
   departStart: '', departEnd: '', returnStart: '', returnEnd: '',
 };
-export type PlannedActivity = { id: string; activity: Activity; start: number; end: number; city: City };
+export type PlannedActivity = { id: string; activity: Activity; start: number; end: number; city: City; location?: { latitude: number; longitude: number } };
 export type ProfileData = {
   plans?: PlannedActivity[];
+  uiSettings?: { area: string; checked: Record<string, boolean>; location?: { latitude: number; longitude: number } };
   name: string; preferences: Preferences | null; sessions: Session[];
   exposure: boolean; adapt: boolean; hidePattern: boolean;
   notifications: string[]; briefAt: string; quietStart: string; quietEnd: string;
@@ -39,10 +40,12 @@ export const newProfile = (name: string): ProfileData => ({
 });
 
 export function localDay(at = Date.now()) {
-  return new Date(at + 7 * 3600000).toISOString().slice(0, 10);
+  const date = new Date(at);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 export function localClock(at: number) {
-  return new Date(at + 7 * 3600000).toISOString().slice(11, 16);
+  const date = new Date(at);
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 }
 export function minutes(value: string) {
   if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)) return null;
@@ -50,7 +53,9 @@ export function minutes(value: string) {
 }
 export function dayTime(day: string, clock: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || minutes(clock) === null) return NaN;
-  const at = Date.parse(`${day}T${clock}:00+07:00`);
+  const [year, month, date] = day.split('-').map(Number);
+  const [hour, minute] = clock.split(':').map(Number);
+  const at = new Date(year, month - 1, date, hour, minute).getTime();
   return Number.isFinite(at) && localDay(at) === day ? at : NaN;
 }
 export function toggle<T>(items: T[], value: T) {
@@ -82,7 +87,7 @@ export function summarizeSession(start: number, end: number, hours: readonly Hou
 }
 
 export function pattern(sessions: readonly Session[]) {
-  const rows = sessions.flatMap(session => session.checkIn ? [session.checkIn] : []);
+  const rows = sessions.flatMap(session => session.checkIn?.levels ? [session.checkIn as CheckIn & { levels: Record<Factor, number> }] : []);
   if (rows.length < 14) return [];
   return (Object.keys(factors) as Factor[]).flatMap(factor => {
     const high = rows.filter(row => row.levels[factor] >= 2);

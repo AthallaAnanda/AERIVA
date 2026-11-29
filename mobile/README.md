@@ -15,7 +15,7 @@ Pasang Expo Go yang sesuai dengan SDK 58 di Android, sambungkan ponsel dan kompu
 
 ## Coba alur
 
-1. **Log in / Create account**: form terisi data demo `rani@aeriva.app`, kata sandi `Aeriva24`. Login masih membuka profil lokal; kata sandi tidak diverifikasi server, disimpan, atau dikirim.
+1. **Log in / Create account**: masuk dengan akun AERIVA di layanan atau buat akun baru. Pendaftaran memerlukan kata sandi minimal 12 karakter. Token sesi hanya berada di memori dan pengguna perlu masuk kembali setelah aplikasi dibuka ulang.
 2. Selesaikan onboarding untuk membuka **Home, Activities, Facilities, Discover, Profile**. Bahasa, angka, tanggal contoh, tata letak, ilustrasi, dan warna mengikuti desain berbahasa Inggris.
 3. **Home → Plan activity**: pilih aktivitas, buka penjelasan skor atau **Check another time**, lalu **Save plan**. Rencana disimpan di perangkat. **Activities → Plan → Weekly routine** menyimpan jadwal mingguan.
 4. **Activities → Logged → Log**: isi waktu sesi, simpan, buka detail, lalu isi atau ubah comfort check-in. Validasi menolak waktu selesai sebelum mulai dan sesi bertumpuk.
@@ -42,7 +42,13 @@ Pembuatan font memerlukan `fonttools`. Proses impor tidak dibutuhkan untuk menja
 
 ## Batas implementasi
 
-Nilai prakiraan, skor, grafik, artikel, direktori fasilitas, dan tanggal September 2026 adalah contoh dari desain; bukan data lingkungan langsung atau hasil analisis pribadi. Perubahan rencana, sesi, check-in, dan preferensi disimpan lokal. Backend STB, autentikasi server, dan API dua kelompok lain belum dihubungkan. Pengiriman notifikasi OS, widget Android yang bisa dipasang, GPS/geocoding langsung, pemulihan email, dan penghapusan akun server memerlukan integrasi berikutnya. Layout 81 frame tersedia untuk ditinjau, termasuk keadaan loading, error, offline, dan konfirmasi; tidak berarti semua layanan eksternalnya sudah aktif.
+Autentikasi, kartu dan grafik prakiraan asli pada Home, serta detail kualitas udara, suhu terasa, UV, dan hujan menggunakan API AERIVA. Grafik memakai nilai per jam; dua batang setengah jam mewakili nilai satu jam yang sama. Data yang tidak tersedia ditampilkan sebagai tanda kosong, termasuk indikator polutan yang tidak dikirim server. Peringatan resmi mengikuti status BMKG. Tanggal mengikuti zona waktu perangkat dan aplikasi memperbarui hari saat perangkat aktif melewati tengah malam. Lokasi dapat menggunakan GPS dengan izin pengguna, pencarian alamat dari layanan perangkat, atau pemilihan titik pada peta OpenFreeMap. Peta memerlukan jaringan; Android dan Expo Go tetap harus diuji langsung. Lokasi awal Kebayoran Baru adalah titik perkiraan sampai pengguna memilih lokasi lain. Koordinat lokasi utama disimpan pada preferensi akun dan dipakai untuk mengambil prakiraan; koordinat untuk rencana atau sesi disimpan bersama catatan tersebut. Pilihan lokasi rencana atau sesi tidak mengubah lokasi utama. Skor, sebagian grafik insight, artikel, dan direktori fasilitas kesehatan masih contoh dari desain. Rencana, sesi, check-in, dan preferensi disimpan di perangkat serta disinkronkan ke data akun pada server. Data lokal lama dikirim ketika data server untuk akun itu belum ada; apabila keduanya berbeda dan belum pernah disinkronkan, aplikasi menghentikan proses tanpa menimpa salah satunya. Konflik atau gangguan jaringan ditampilkan kepada pengguna, dan data lokal dipertahankan. Proses login dan sinkronisasi nyata tetap perlu diuji di HP. Komponen integrasi mitra masih tersedia dalam kode tetapi tidak ditampilkan pada layar Facilities dan Discover agar mempertahankan desain asli; layanan perantaranya belum dikonfigurasi atau diuji dengan mitra. Pengiriman notifikasi OS, widget Android, pemulihan email, dan penghapusan akun server memerlukan integrasi berikutnya.
+
+## Konfigurasi integrasi mitra
+
+Setel `EXPO_PUBLIC_INTEGRATION_URL` ke URL HTTPS layanan integrasi yang berjalan di luar STB, lalu mulai ulang Expo. Nilai ini adalah alamat publik, bukan API key. Key LocalLoop dan CourtSlot hanya dikonfigurasi pada server integrasi; lihat `integration/README.txt`. Tanpa URL yang valid, aplikasi menampilkan status layanan belum dikonfigurasi.
+
+Peta OpenStreetMap tampil untuk acara atau fasilitas mitra ketika koordinat WGS84 tersedia. Bila tidak tersedia, aplikasi menampilkan keterangannya dan tidak menebak lokasi dari alamat teks. Fasilitas kesehatan contoh pada desain belum terhubung ke data lokasi nyata. Peta memerlukan jaringan; pemuatan dan tampilan tetap perlu diuji pada perangkat.
 
 ## Verifikasi
 

@@ -19,7 +19,7 @@ export function forecast(city: City, from: number, count: number): Hour[] {
   const offset = city === 'Jakarta' ? 4 : city === 'Yogyakarta' ? 2 : 0;
   return Array.from({ length: count }, (_, i) => {
     const at = from + i * 3600000;
-    const hour = new Date(at + 7 * 3600000).getUTCHours();
+    const hour = new Date(at).getHours();
     const entry = hours.find(value => value.hour === hour);
     return {
       hour, at, humidity: 64 + (hour % 5) * 4, temperature: (entry?.temperature ?? (hour < 7 ? 21 : 26)) + offset,
@@ -31,7 +31,7 @@ export function forecast(city: City, from: number, count: number): Hour[] {
 
 export async function getOutlook(city: City = 'Bandung', now = Date.now()): Promise<Outlook> {
   const from = Math.floor(now / 3600000) * 3600000;
-  return { city, timezone: 'WIB', hours: forecast(city, from, 48), updatedAt: now };
+  return { city, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, hours: forecast(city, from, 48), updatedAt: now };
 }
 
 export const activities = ['Jalan kaki', 'Lari', 'Bersepeda', 'Perjalanan harian', 'Aktivitas luar ruang'] as const;

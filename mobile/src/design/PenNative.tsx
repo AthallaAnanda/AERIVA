@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
-import { createContext, useContext } from 'react';
-import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { createContext, useContext, useEffect, useState } from 'react';
+import { AccessibilityInfo, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { TextInputProps, TextStyle, ViewStyle } from 'react-native';
 import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -24,11 +24,16 @@ export type PenNode = {
 type PenFill = { type: string; url?: string; mode?: string; rotation?: number; colors?: { color: string; position: number }[] };
 export type NodeBinding = {
   onPress?: () => void; content?: string; hidden?: boolean; style?: ViewStyle & TextStyle;
-  input?: TextInputProps; label?: string; selected?: boolean; children?: ReactNode;
+  input?: TextInputProps; label?: string; selected?: boolean; children?: ReactNode; pointerEvents?: 'auto' | 'none' | 'box-none' | 'box-only';
 };
 export type BindNode = (node: PenNode, ancestors: PenNode[]) => NodeBinding | undefined;
 const Bindings = createContext<BindNode>(() => undefined);
 const ActionOwner = createContext(false);
+const ReducedMotion = createContext(false);
+function MotionPressable({ children, style, onPress, ...props }: React.ComponentProps<typeof Pressable>) {
+  const reduced = useContext(ReducedMotion);
+  return <Pressable {...props} onPress={onPress} style={state => [typeof style === 'function' ? style(state) : style, !reduced && { transform: [{ scale: state.pressed ? 0.96 : 1 }] }, Platform.OS === 'web' && !reduced ? { transition: 'transform 150ms ease-out, opacity 150ms ease-out' } as ViewStyle : undefined]}>{children}</Pressable>;
+}
 export const screens = screenData as unknown as Record<string, PenNode>;
 export function token(value: string | number | undefined): any {
   return typeof value === 'string' && value.startsWith('$') ? (tokens as Record<string, unknown>)[value.slice(1)] : value;
@@ -140,15 +145,21 @@ export function NativeNode({ node, ancestors = [], style: override }: { node: Pe
     <Background node={node} />
     {binding && 'children' in binding ? binding.children : node.children?.map((child, i) => <NativeNode key={`${child.id}-${i}`} node={child} ancestors={[...ancestors, node]} />)}
   </ActionOwner.Provider>;
-  return action ? <Pressable testID={`pen-${node.id}`} {...accessibility} onPress={action} style={({ pressed }) => [style, pressed && { opacity: 0.75 }]}>{content}</Pressable> : <View testID={`pen-${node.id}`} style={style}>{content}</View>;
+  return action ? <MotionPressable testID={`pen-${node.id}`} {...accessibility} onPress={action} style={({ pressed }) => [style, pressed && { opacity: 0.75 }]}>{content}</MotionPressable> : <View testID={`pen-${node.id}`} pointerEvents={binding?.pointerEvents} style={style}>{content}</View>;
 }
 
 export function PenScreen({ screenId, bind, bottomInset = 0, extra }: { screenId: string; bind: BindNode; bottomInset?: number; extra?: ReactNode }) {
+  const [reducedMotion, setReducedMotion] = useState(false);
+  useEffect(() => {
+    void AccessibilityInfo.isReduceMotionEnabled().then(setReducedMotion).catch(() => undefined);
+    const subscription = AccessibilityInfo.addEventListener('reduceMotionChanged', setReducedMotion);
+    return () => subscription.remove();
+  }, []);
   const screen = screens[screenId];
   const children = screen.children ?? [];
   const hasTabs = children.some(child => child.name === 'Tab Bar Wrapper');
-  return <Bindings.Provider value={bind}>
-    <View testID="pen-screen" style={{ flex: 1, backgroundColor: '#000000', width: '100%' }}>
+  return <ReducedMotion.Provider value={reducedMotion}><Bindings.Provider value={bind}>
+    <View testID="pen-screen" style={{ flex: 1, backgroundColor: '#000000', width: '100%', ...(['eLIx7', 'AjkkL'].includes(screenId) ? { justifyContent: 'space-between' as const } : {}) }}>
       {children.map(child => {
         if (child.name === 'Status Bar') return Platform.OS === 'web' ? <NativeNode key={child.id} node={child} ancestors={[screen]} /> : null;
         if (child.name === 'Bottom safe-area reservation') return <View key={child.id} style={{ height: hasTabs ? 100 + Math.max(0, bottomInset - 16) : 0 }} />;
@@ -163,5 +174,5 @@ export function PenScreen({ screenId, bind, bottomInset = 0, extra }: { screenId
         return <NativeNode key={child.id} node={child} ancestors={[screen]} />;
       })}
     </View>
-  </Bindings.Provider>;
+  </Bindings.Provider></ReducedMotion.Provider>;
 }

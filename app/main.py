@@ -1,4 +1,5 @@
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from os import environ
@@ -39,6 +40,11 @@ class ErrorResponse(BaseModel):
     error: ErrorDetail
 
 
+class UserDataWrite(BaseModel):
+    revision: int
+    data: dict
+
+
 def documented_error(code, message, headers=None):
     return {"model": ErrorResponse, "description": message, "headers": headers or {},
             "content": {"application/json": {"example": {"error": {"code": code, "message": message}}}}}
@@ -61,7 +67,13 @@ def create_app(forecast=None, clock=lambda: datetime.now(UTC), warning_provider=
 
     @asynccontextmanager
     async def lifespan(_):
-        db.initialize()
+        db.initialize("""
+            CREATE TABLE IF NOT EXISTS user_data (
+                account_id INTEGER PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE,
+                revision INTEGER NOT NULL,
+                data TEXT NOT NULL
+            );
+        """)
         async with httpx.AsyncClient(timeout=3.5, limits=httpx.Limits(max_connections=12)) as client:
             app.state.forecast = forecast if forecast is not None else OpenMeteo(client)
             app.state.warnings = warning_provider if warning_provider is not None else BMKG(client)
@@ -95,6 +107,27 @@ def create_app(forecast=None, clock=lambda: datetime.now(UTC), warning_provider=
     def me(account=Depends(user)):
         with db.transaction() as conn:
             return dict(conn.execute("SELECT id,name,email FROM account WHERE id=?", (account["id"],)).fetchone())
+
+    @app.get("/api/v1/user-data", tags=["Data pengguna"])
+    def get_user_data(account=Depends(user)):
+        with db.transaction() as conn:
+            row = conn.execute("SELECT revision,data FROM user_data WHERE account_id=?", (account["id"],)).fetchone()
+        return {"revision": row["revision"], "data": json.loads(row["data"])} if row else {"revision": 0, "data": None}
+
+    @app.put("/api/v1/user-data", tags=["Data pengguna"], responses={409: documented_error("DATA_CONFLICT", "Data berubah di perangkat lain.")})
+    def put_user_data(payload: UserDataWrite, account=Depends(user)):
+        if payload.revision < 0:
+            raise Error(400, "INVALID_REQUEST", "Revisi tidak valid.")
+        data = json.dumps(payload.data, ensure_ascii=False, separators=(",", ":"))
+        if len(data.encode("utf-8")) > 200000:
+            raise Error(413, "DATA_TOO_LARGE", "Data terlalu besar untuk disimpan.")
+        with db.transaction(write=True) as conn:
+            row = conn.execute("SELECT revision FROM user_data WHERE account_id=?", (account["id"],)).fetchone()
+            revision = row["revision"] if row else 0
+            if revision != payload.revision:
+                raise Error(409, "DATA_CONFLICT", "Data berubah di perangkat lain; data belum ditimpa.")
+            conn.execute("INSERT INTO user_data(account_id, revision, data) VALUES (?, ?, ?) ON CONFLICT(account_id) DO UPDATE SET revision=excluded.revision, data=excluded.data", (account["id"], revision + 1, data))
+        return {"revision": revision + 1}
 
     def forecast_period(start, end, now):
         start, end = window(start, end, 5)

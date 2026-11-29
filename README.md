@@ -32,6 +32,12 @@ Swagger dan OpenAPI dapat dibaca tanpa autentikasi. Untuk akses antarlayanan, mi
 | `POST /api/v1/auth/register` | Terbuka | Membuat akun dengan `name`, `email`, dan `password`. |
 | `POST /api/v1/auth/login` | Terbuka | Menerbitkan JWT dengan masa berlaku satu jam. |
 | `GET /api/v1/auth/me` | JWT | Menampilkan profil akun yang sedang digunakan. |
+| `GET /api/v1/user-data` | JWT | Mengambil data aktivitas dan preferensi milik akun beserta nomor revisinya. |
+| `PUT /api/v1/user-data` | JWT | Menyimpan data aktivitas dan preferensi akun dengan nomor revisi terakhir. |
+
+`GET /api/v1/user-data` mengembalikan `{"revision": 0, "data": null}` jika akun belum memiliki data. Untuk menyimpan, kirim `{"revision": 0, "data": {...}}` dengan JWT pengguna; respons memuat revisi baru. Jika revisi sudah berubah, server mengembalikan 409 dan tidak menimpa data. Data pengguna dibatasi 200.000 byte setelah diserialisasi; gateway menerima body hingga 256 KB. Endpoint ini hanya untuk akun yang bersangkutan, bukan API mitra.
+
+Pada 29 November 2026, pembaruan endpoint ini diterapkan pada STB dari perubahan lokal yang belum di-commit. Container core menggunakan image `aeriva-userdata:staged` turunan image sebelumnya `aeriva-offline:eb27906`; berkas konfigurasi offline dan Nginx pada STB juga telah disesuaikan. Backup SQLite dibuat di volume `/data` sebelum penerapan. Pastikan perubahan source dan `nginx.conf` ini masuk ke repositori sebelum deployment berikutnya, agar versi lama tidak menimpa endpoint baru. Perubahan belum otomatis tersedia di GitHub.
 
 ## Contoh request
 

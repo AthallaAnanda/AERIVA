@@ -85,6 +85,24 @@ class API(TestCase):
         self.assertEqual(self.api.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
                          .json()["email"], user["email"])
 
+    def test_user_data_is_private_and_conflicts_do_not_overwrite(self):
+        def register(email):
+            data = dict(email=email, name="Akun Uji", password="test-password-only")
+            self.assertEqual(self.api.post("/api/v1/auth/register", json=data).status_code, 201)
+            token = self.api.post("/api/v1/auth/login", json=data).json()["access_token"]
+            return {"Authorization": f"Bearer {token}"}
+
+        a, b = register("one@example.org"), register("two@example.org")
+        path = "/api/v1/user-data"
+        self.assertEqual(self.api.get(path).status_code, 401)
+        self.assertEqual(self.api.get(path, headers=a).json(), {"revision": 0, "data": None})
+        original = {"sessions": [{"id": "1"}], "plans": [], "preferences": {"city": "Bandung"}}
+        self.assertEqual(self.api.put(path, headers=a, json={"revision": 0, "data": original}).json(), {"revision": 1})
+        self.assertEqual(self.api.get(path, headers=b).json(), {"revision": 0, "data": None})
+        conflict = self.api.put(path, headers=a, json={"revision": 0, "data": {"sessions": []}})
+        self.assertEqual(conflict.status_code, 409)
+        self.assertEqual(self.api.get(path, headers=a).json(), {"revision": 1, "data": original})
+
     def test_openapi_documents_runtime_validation_errors(self):
         spec = self.api.get("/openapi.json").json()
         for operation in ("register", "login"):
