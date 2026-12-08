@@ -47,6 +47,8 @@ export function useLocalProfile() {
     ready: data !== null, error, load, email: data?.email ?? null,
     profile: data?.email ? data.profiles[data.email] : undefined,
     exists: (email: string) => Boolean(data && Object.hasOwn(data.profiles, email)),
+    hasPreferences: (email: string) => Boolean(data && Object.hasOwn(data.profiles, email) && data.profiles[email].preferences),
+    savedArea: (email: string) => data && Object.hasOwn(data.profiles, email) ? data.profiles[email].preferences?.area : undefined,
     signIn: (email: string, name?: string) => setData(current => {
       if (!current) return current;
       const profile = Object.hasOwn(current.profiles, email) ? current.profiles[email] : newProfile(name ?? email.split('@')[0]);

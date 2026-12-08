@@ -1,5 +1,6 @@
-import type { ReactNode } from 'react';
-import { createContext, useContext } from 'react';
+import type { ComponentRef, ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef } from 'react';
+import { useIsFocused } from '@react-navigation/native';
 import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { TextInputProps, TextStyle, ViewStyle } from 'react-native';
 import { BlurView } from 'expo-blur';
@@ -9,6 +10,7 @@ import tokens from './tokens.json';
 import screenData from './screens.json';
 import { penAssets } from './assets';
 import iconData from './icons.json';
+import { PanelLayer } from './PanelLayer';
 
 export type PenNode = {
   id: string; name?: string; type: string; children?: PenNode[]; enabled?: boolean;
@@ -30,6 +32,22 @@ export type BindNode = (node: PenNode, ancestors: PenNode[]) => NodeBinding | un
 const Bindings = createContext<BindNode>(() => undefined);
 const ActionOwner = createContext(false);
 export const screens = screenData as unknown as Record<string, PenNode>;
+const panelFrames: Record<string, { panel: string; scrim: string; group?: string; background?: string; centered?: boolean }> = {
+  CMm5S: { panel: 'ZNt2N', scrim: 'P7mL55', background: 'ZIcqB' },
+  xXRNA: { panel: 'HnSn9', scrim: 'PbpP4', background: 'a9an7J' },
+  T7Ejq: { panel: 'SXOu0', scrim: 'XAIOV', background: 'YTN9g' },
+  ua08u: { panel: 'KSMge', scrim: 'XOGqI', background: 'soQy7' },
+  LFKZH: { panel: 'FumIB', scrim: 'L3SwtP', background: 'OkXlu' },
+  MtzwC: { panel: 'SqdEw', scrim: 'BDvXo', background: 'bElk0' },
+  g1lxA: { panel: 'gwWsb', scrim: 'OxnML', group: 'kRbnC' },
+  eps0R: { panel: 'NsIjW', scrim: 'y6XDv', group: 'bT1xM' },
+  u4Bn5U: { panel: 'WSOd6', scrim: 'ang9j', group: 'yIZGg', background: 'mjPpO' },
+  N7AAx: { panel: 'T5O8B', scrim: 'tCN4U', group: 'HfXdX', background: 'S6CQc7' },
+  G2saI: { panel: 'uvMMD', scrim: 'v928z', group: 'VABYW', centered: true },
+  LcYdB: { panel: 'r17KnW', scrim: 'oKNEG', centered: true },
+};
+const areaFrames = new Set(['eLIx7', 'AjkkL', 'hXlRH']);
+export const hasPenPanel = (id: string) => Object.hasOwn(panelFrames, id);
 export function token(value: string | number | undefined): any {
   return typeof value === 'string' && value.startsWith('$') ? (tokens as Record<string, unknown>)[value.slice(1)] : value;
 }
@@ -96,6 +114,8 @@ function textStyle(node: PenNode, parent?: PenNode): TextStyle {
   const weight = numeric >= 650 ? 700 : numeric >= 550 ? 600 : numeric >= 450 ? 500 : 400;
   return {
     ...dimensions(node, parent), color: token(typeof node.fill === 'string' ? node.fill : '$av-text'),
+    ...(parent?.layout !== 'vertical' && parent?.layout !== 'none' && node.layoutPosition !== 'absolute'
+      ? { flexShrink: 1, maxWidth: '100%' } : {}),
     fontFamily: `SFPro${size >= 28 ? 'Display' : 'Text'}${weight}`,
     fontSize: size, lineHeight: node.lineHeight ? Math.round(size * node.lineHeight) : normalLineHeights[size] ?? Math.round(size * 1.2),
     letterSpacing: node.letterSpacing ?? 0, textAlign: node.textAlign ?? 'left',
@@ -122,10 +142,12 @@ export function NativeNode({ node, ancestors = [], style: override }: { node: Pe
   const accessibility = { accessibilityRole: action ? 'button' as const : undefined, accessibilityLabel: binding?.label ?? (action ? nodeText(node) || node.name : undefined), accessibilityState: binding?.selected === undefined ? undefined : { selected: binding.selected } };
   if (node.type === 'text') {
     const style = [textStyle(node, parent), override, binding?.style];
-    if (binding?.input) return <TextInput testID={`pen-${node.id}`} {...binding.input} accessibilityLabel={binding.label ?? binding.input.accessibilityLabel ?? node.name} placeholderTextColor={token('$av-text-2')} style={[style, { padding: 0, minWidth: 0, flexGrow: 1, outlineWidth: 0 }]} />;
+    if (binding?.input) return <TextInput testID={`pen-${node.id}`} {...binding.input} accessibilityLabel={binding.label ?? binding.input.accessibilityLabel ?? node.name} placeholderTextColor={token('$av-text-2')}
+      style={[style, { padding: 0, minWidth: 0, flexGrow: 1 }, binding.input.textAlign && { textAlign: binding.input.textAlign }]} />;
     return <Text testID={`pen-${node.id}`} {...accessibility} onPress={action} style={style}>{binding?.content ?? node.content}</Text>;
   }
-  const style = [nodeStyle(node, parent), override, binding?.style];
+  const style = [nodeStyle(node, parent),
+    node.name === 'Sheet heading and close' && { height: undefined, minHeight: 48 }, override, binding?.style];
   let content: ReactNode;
   if (node.type === 'icon') {
     const original = (iconData as Record<string, { viewBox: string; paths: { d: string; 'fill-rule'?: string }[] }>)[node.icon ?? ''];
@@ -143,25 +165,89 @@ export function NativeNode({ node, ancestors = [], style: override }: { node: Pe
   return action ? <Pressable testID={`pen-${node.id}`} {...accessibility} onPress={action} style={({ pressed }) => [style, pressed && { opacity: 0.75 }]}>{content}</Pressable> : <View testID={`pen-${node.id}`} style={style}>{content}</View>;
 }
 
-export function PenScreen({ screenId, bind, bottomInset = 0, extra }: { screenId: string; bind: BindNode; bottomInset?: number; extra?: ReactNode }) {
+export function PenScreen({ screenId, bind, bottomInset = 0, extra, onDismiss, notice }: {
+  screenId: string; bind: BindNode; bottomInset?: number; extra?: ReactNode; onDismiss: () => void; notice?: ReactNode;
+}) {
+  const focused = useIsFocused();
+  const backgroundRef = useRef<ComponentRef<typeof View>>(null);
   const screen = screens[screenId];
   const children = screen.children ?? [];
-  const hasTabs = children.some(child => child.name === 'Tab Bar Wrapper');
+  const frame = panelFrames[screenId];
+  const panelParent = children.find(child => child.id === frame?.group) ?? screen;
+  const panel = panelParent.children?.find(child => child.id === frame?.panel);
+  const scrim = panelParent.children?.find(child => child.id === frame?.scrim);
+  const embedded = panelParent.children?.find(child => child.id === frame?.background);
+  const backdrop = embedded ? [
+    ...(panelParent === screen ? [] : children.filter(child => child !== panelParent)),
+    ...(embedded.children ?? []),
+  ] : children.filter(child => child !== panelParent && child !== panel && child !== scrim);
+  const renderBody = (nodes: PenNode[]) => {
+    const hasTabs = nodes.some(child => child.name === 'Tab Bar Wrapper');
+    return nodes.map(child => {
+      const ancestors = embedded?.children?.includes(child) ? [screen, embedded] : [screen];
+      if (child.name?.toLowerCase() === 'status bar') return Platform.OS === 'web' ? <NativeNode key={child.id} node={child} ancestors={ancestors} /> : null;
+      if (child.name === 'Bottom safe-area reservation') return <View key={child.id} style={{ height: hasTabs ? 100 + Math.max(0, bottomInset - 16) : bottomInset }} />;
+      if (child.name === 'Tab Bar Wrapper') return <NativeNode key={child.id} node={child} ancestors={ancestors}
+        style={{ top: undefined, bottom: -3, width: '100%', paddingHorizontal: 8, paddingBottom: Math.max(16, bottomInset) }} />;
+      if (child.name === 'Foot' && notice) return <View key={child.id} style={{ gap: 8 }}>
+        <View style={{ marginHorizontal: 16 }}>{notice}</View>
+        <NativeNode node={child} ancestors={ancestors} />
+      </View>;
+      if (child.name === 'Body' && child.type === 'frame') {
+        const bodyStyle = nodeStyle(child, embedded ?? screen);
+        return <ScrollView key={child.id} style={{ flex: 1 }} contentContainerStyle={[bodyStyle, { flexBasis: 'auto', minHeight: '100%', height: undefined }]}
+          keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+          {child.children?.map(n => <NativeNode key={n.id} node={n} ancestors={[...ancestors, child]} />)}
+          {extra}
+        </ScrollView>;
+      }
+      return <NativeNode key={child.id} node={child} ancestors={ancestors} />;
+    });
+  };
+  const ancestors = panelParent === screen ? [screen] : [screen, panelParent];
+  const panelKids = panel?.children?.filter(child => child.enabled !== false) ?? [];
+  const header = panelKids.find(child => child.name?.startsWith('Dialog header'));
+  const title = header && descendants(header).find(child => child.name === 'Nav Title')?.content;
+  const style = panel && nodeStyle(panel, panelParent);
+  const parts = areaFrames.has(screenId) ? children.filter(child => child.layoutPosition === 'absolute') : [];
+  useEffect(() => {
+    if (Platform.OS !== 'web' || !panel || !backgroundRef.current) return;
+    const background = backgroundRef.current as unknown as HTMLElement;
+    background.inert = true;
+    return () => { background.inert = false; };
+  }, [panel]);
+
   return <Bindings.Provider value={bind}>
     <View testID="pen-screen" style={{ flex: 1, backgroundColor: '#000000', width: '100%' }}>
-      {children.map(child => {
-        if (child.name === 'Status Bar') return Platform.OS === 'web' ? <NativeNode key={child.id} node={child} ancestors={[screen]} /> : null;
-        if (child.name === 'Bottom safe-area reservation') return <View key={child.id} style={{ height: hasTabs ? 100 + Math.max(0, bottomInset - 16) : 0 }} />;
-        if (child.name === 'Tab Bar Wrapper') return <NativeNode key={child.id} node={child} ancestors={[screen]} style={{ top: undefined, bottom: -3, width: Platform.OS === 'web' ? 390 : '100%', paddingBottom: Math.max(16, bottomInset) }} />;
-        if (child.name === 'Body') {
-          const bodyStyle = nodeStyle(child, screen);
-          return <ScrollView key={child.id} style={{ flex: 1 }} contentContainerStyle={[bodyStyle, { flexBasis: 'auto', minHeight: '100%', height: undefined }]} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-            {child.children?.map(n => <NativeNode key={n.id} node={n} ancestors={[screen, child]} />)}
-            {extra}
-          </ScrollView>;
-        }
-        return <NativeNode key={child.id} node={child} ancestors={[screen]} />;
-      })}
+      {panel && style ? <>
+        <View ref={backgroundRef} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+          pointerEvents="none" style={StyleSheet.absoluteFill}>{renderBody(backdrop)}</View>
+        <PanelLayer label={title || (panelKids[0] && nodeText(panelKids[0])) || panel.name || 'Dialog'} testID={`pen-${panel.id}`}
+          backdropID={scrim && `pen-${scrim.id}`} scrim={typeof scrim?.fill === 'string' ? token(scrim.fill) : undefined}
+          active={focused} centered={frame.centered} bottomInset={bottomInset} onDismiss={onDismiss}
+          gap={Number(style.gap ?? 12)} surface={{
+            paddingLeft: style.paddingLeft ?? style.padding, paddingRight: style.paddingRight ?? style.padding,
+            paddingTop: style.paddingTop ?? style.padding, paddingBottom: style.paddingBottom ?? style.padding,
+            gap: style.gap, backgroundColor: style.backgroundColor,
+            ...(Platform.OS === 'web' && panel.effect?.type === 'background_blur'
+              ? { backdropFilter: `blur(${panel.effect.radius / 2}px)` } as ViewStyle : {}),
+          }}
+          header={header && <NativeNode node={header} ancestors={[...ancestors, panel]} />}
+          footer={notice}>
+          {panelKids.filter(child => child !== header).map(child => <NativeNode key={child.id} node={child}
+            ancestors={[...ancestors, panel]} style={child.height === 'fill_container' ? { flexGrow: 0, flexBasis: 'auto' } : undefined} />)}
+        </PanelLayer>
+      </> : parts.length ? <>
+        <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+          {parts.map((child, index) => <NativeNode key={child.id} node={child} ancestors={[screen]}
+            style={index === 0 ? { width: '100%', height: '100%' } : child.type === 'ellipse'
+              ? { top: '50%', left: '50%', marginLeft: -(Number(child.width) || 0) / 2, marginTop: -(Number(child.height) || 0) / 2 } : undefined} />)}
+        </View>
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ flexGrow: 1, justifyContent: 'space-between', paddingBottom: bottomInset }}
+          keyboardShouldPersistTaps="handled">
+          {renderBody(children.filter(child => !parts.includes(child)))}
+        </ScrollView>
+      </> : renderBody(children)}
     </View>
   </Bindings.Provider>;
 }

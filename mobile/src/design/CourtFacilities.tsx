@@ -1,0 +1,177 @@
+import { useCallback, useEffect, useState } from 'react';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ApiError, courtSlotWindow, getFacilitySlots, getPublicFacilities, getPublicFacility, getSlotAssessment } from '../ApiService';
+import type { PublicFacility } from '../ApiService';
+
+const disclaimer = 'Ketersediaan dari CourtSlot; bukan konfirmasi reservasi.';
+const wib = { timeZone: 'Asia/Jakarta' };
+const date = new Intl.DateTimeFormat('id-ID', { ...wib, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const time = new Intl.DateTimeFormat('id-ID', { ...wib, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const stamp = new Intl.DateTimeFormat('id-ID', { ...wib, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const facilityTypes: Record<string, string> = { park: 'Taman', sports_field: 'Lapangan olahraga', library: 'Perpustakaan' };
+const readings: Record<string, string> = {
+  'Air quality (US AQI)': 'Kualitas udara (US AQI)', 'Feels like': 'Suhu terasa', 'UV index': 'Indeks UV', 'Rain chance': 'Peluang hujan',
+};
+const slotLabels = { available: 'Tersedia', full: 'Penuh', closed: 'Ditutup' };
+type SessionProps = { token: string; signInAgain: () => void };
+type Slot = Awaited<ReturnType<typeof getFacilitySlots>>['slots'][number];
+
+function useLoad<T>(load: () => Promise<T>) {
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<{ data?: T; error?: ApiError }>({});
+  useEffect(() => {
+    let current = true;
+    void load().then(data => { if (current) setResult({ data }); }).catch(error => {
+      if (current) setResult({ error: error instanceof ApiError ? error : new ApiError(502, 'Data belum bisa dimuat.') });
+    });
+    return () => { current = false; };
+  }, [load, attempt]);
+  return { ...result, reload: () => { setResult({}); setAttempt(n => n + 1); } };
+}
+
+export function CourtButton({ label, onPress, disabled = false, accessibilityLabel }: {
+  label: string; onPress: () => void; disabled?: boolean; accessibilityLabel?: string;
+}) {
+  return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel}
+    accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
+    style={({ pressed }) => [styles.button, (pressed || disabled) && { opacity: 0.55 }]}>
+    <Text style={styles.body}>{label}</Text>
+  </Pressable>;
+}
+
+function RequestStatus({ error, loading, reload, signInAgain }: {
+  error?: ApiError; loading: string; reload: () => void; signInAgain: () => void;
+}) {
+  if (!error) return <View style={styles.loading}>
+    <ActivityIndicator color="#F5F5F7" />
+    <Text accessibilityLiveRegion="polite" style={styles.body}>{loading}</Text>
+  </View>;
+  return <View style={styles.group}>
+    <Text accessibilityRole="alert" style={styles.body}>
+      {error.status === 401 ? 'Sesi AERIVA berakhir. Masuk kembali untuk melanjutkan.' : error.message}
+    </Text>
+    {error.status !== 404 && <CourtButton label={error.status === 401 ? 'Masuk kembali' : 'Coba lagi'}
+      onPress={error.status === 401 ? signInAgain : reload} />}
+  </View>;
+}
+
+function facilityMeta(facility: PublicFacility) {
+  const kind = Object.hasOwn(facilityTypes, facility.type) ? facilityTypes[facility.type] : 'Fasilitas publik';
+  return `${kind} · ${facility.status === 'open' ? 'Terbuka' : 'Ditutup'}`;
+}
+
+export function CourtFacilities({ token, signInAgain, selectFacility, openHealthcare }: SessionProps & {
+  selectFacility: (id: string) => void; openHealthcare: () => void;
+}) {
+  const load = useCallback(() => getPublicFacilities(token), [token]);
+  const { data, error, reload } = useLoad(load);
+  return <View style={styles.group}>
+    <Text accessibilityRole="header" style={styles.heading}>Fasilitas publik</Text>
+    <Text style={styles.secondary}>Lihat slot fasilitas dari CourtSlot dan cek prakiraan lingkungan sebelum berkunjung.</Text>
+    <CourtButton label="Referensi kesehatan (pratinjau)" onPress={openHealthcare} />
+    {!data ? <RequestStatus {...{ error, reload, signInAgain }} loading="Memuat fasilitas CourtSlot…" /> : <>
+      {data.items.length === 0 && <Text style={styles.body}>Belum ada fasilitas publik di katalog CourtSlot.</Text>}
+      {data.items.map(facility => <Pressable key={facility.id} accessibilityRole="button" accessibilityLabel={facility.name}
+        onPress={() => selectFacility(facility.id)} style={({ pressed }) => [styles.card, pressed && { opacity: 0.7 }]}>
+        <Text style={styles.title}>{facility.name}</Text>
+        <Text style={styles.secondary}>{facilityMeta(facility)}</Text>
+        <Text style={styles.secondary}>{facility.address}</Text>
+      </Pressable>)}
+      {data.hasMore && <Text style={styles.secondary}>Menampilkan 100 fasilitas pertama dari CourtSlot.</Text>}
+      <CourtButton label="Muat ulang fasilitas" onPress={reload} />
+    </>}
+  </View>;
+}
+
+export function CourtFacilityDetail({ id, token, signInAgain, back, top, bottom }: SessionProps & {
+  id: string; back: () => void; top: number; bottom: number;
+}) {
+  const load = useCallback(() => getPublicFacility(token, id), [token, id]);
+  const { data, error, reload } = useLoad(load);
+  const [day, setDay] = useState(0);
+  const range = courtSlotWindow(day);
+  return <ScrollView contentContainerStyle={[styles.detail, { paddingTop: top + 16, paddingBottom: bottom + 24 }]}>
+    <CourtButton label="Kembali ke fasilitas publik" onPress={back} />
+    {!data ? <RequestStatus {...{ error, reload, signInAgain }} loading="Memuat detail fasilitas…" /> : <>
+      <View style={styles.card}>
+        <Text accessibilityRole="header" style={styles.heading}>{data.name}</Text>
+        <Text style={styles.body}>{facilityMeta(data)}</Text>
+        <Text style={styles.secondary}>{data.address}</Text>
+      </View>
+      <Text accessibilityRole="header" style={styles.title}>Ketersediaan slot</Text>
+      <Text style={styles.secondary}>{disclaimer}</Text>
+      <Text accessibilityLiveRegion="polite" style={styles.body}>{date.format(new Date(range.start))} · WIB</Text>
+      <View style={styles.days}>
+        <CourtButton label="Hari sebelumnya" disabled={day === 0} onPress={() => setDay(d => d - 1)} />
+        <CourtButton label="Hari berikutnya" disabled={day === 13} onPress={() => setDay(d => d + 1)} />
+      </View>
+      <Slots key={range.start} facility={data} {...{ token, signInAgain }} start={range.start} end={range.end} />
+    </>}
+  </ScrollView>;
+}
+
+function formatRange(start: string, end: string) {
+  return `${time.format(new Date(start))}–${time.format(new Date(end))} WIB`;
+}
+
+function Slots({ facility, token, signInAgain, start, end }: SessionProps & {
+  facility: PublicFacility; start: string; end: string;
+}) {
+  const load = useCallback(() => getFacilitySlots(token, facility.id, { start, end }), [token, facility.id, start, end]);
+  const { data, error, reload } = useLoad(load);
+  const [selected, select] = useState<Slot>();
+  if (!data) return <RequestStatus {...{ error, reload, signInAgain }} loading="Memuat slot CourtSlot…" />;
+  return <View style={styles.group}>
+    <Text style={styles.secondary}>CourtSlot · diperbarui {stamp.format(new Date(data.updatedAt))} WIB</Text>
+    {data.slots.length === 0 && <Text accessibilityLiveRegion="polite" style={styles.body}>Tidak ada slot untuk tanggal ini.</Text>}
+    {!facility.location && <Text style={styles.secondary}>CourtSlot belum menyediakan koordinat fasilitas. Prakiraan slot tidak dapat dicek.</Text>}
+    {data.slots.map(slot => {
+      const range = formatRange(slot.start, slot.end);
+      const elapsed = Date.parse(slot.end) <= Date.now();
+      return <View key={`${slot.unitId}:${slot.start}`} style={styles.card}>
+        <Text style={styles.title}>{range}</Text>
+        <Text style={styles.body}>{elapsed ? 'Sudah lewat' : slotLabels[slot.status]}</Text>
+        {!elapsed && slot.status === 'available' && slot.remaining !== null && <Text style={styles.secondary}>Sisa kapasitas: {slot.remaining}</Text>}
+        {!elapsed && slot.status === 'available' && facility.location && (slot === selected
+          ? <SlotConditions {...{ token, signInAgain, slot }} point={facility.location} />
+          : <CourtButton label="Cek kondisi slot" accessibilityLabel={`Cek kondisi slot ${range}`} onPress={() => select(slot)} />)}
+      </View>;
+    })}
+    <CourtButton label="Muat ulang slot" onPress={() => { select(undefined); reload(); }} />
+  </View>;
+}
+
+function SlotConditions({ token, signInAgain, slot, point }: SessionProps & {
+  slot: Slot; point: NonNullable<PublicFacility['location']>;
+}) {
+  const load = useCallback(() => getSlotAssessment(token, point, slot), [token, point, slot]);
+  const { data, error, reload } = useLoad(load);
+  return <View style={styles.group}>
+    <Text accessibilityRole="header" style={styles.title}>Prakiraan AERIVA</Text>
+    {!data ? <RequestStatus {...{ error, reload, signInAgain }} loading="Mengecek kondisi lingkungan slot…" /> : <>
+      <Text style={styles.secondary}>Open-Meteo · dibuat {stamp.format(new Date(data.generatedAt))} WIB</Text>
+      {(data.partial || data.periods.length === 0) && <Text style={styles.body}>Data prakiraan untuk slot ini belum lengkap.</Text>}
+      {data.periods.map(period => <View key={period.start} style={styles.group}>
+        <Text accessibilityLiveRegion="polite" style={styles.body}>{formatRange(period.start, period.end)} · {period.caution ?? 'Tingkat kewaspadaan belum tersedia'}</Text>
+        {period.readings.map(reading => <Text key={reading.label} style={styles.secondary}>
+          {readings[reading.label]}: {reading.value === null ? 'Tidak tersedia' : `${reading.value}${reading.unit ? ` ${reading.unit}` : ''}`}
+        </Text>)}
+      </View>)}
+      <Text style={styles.secondary}>Prakiraan membantu perencanaan, bukan jaminan keamanan.</Text>
+      <CourtButton label="Perbarui prakiraan slot" onPress={reload} />
+    </>}
+  </View>;
+}
+
+const styles = StyleSheet.create({
+  detail: { paddingHorizontal: 20, gap: 16 },
+  group: { gap: 12, width: '100%' },
+  card: { gap: 8, padding: 16, borderWidth: 1, borderColor: '#38383A', borderRadius: 20, backgroundColor: '#1C1C1E' },
+  heading: { color: '#F5F5F7', fontFamily: 'SFProDisplay700', fontSize: 28 },
+  title: { color: '#F5F5F7', fontFamily: 'SFProText600', fontSize: 17 },
+  body: { color: '#F5F5F7', fontFamily: 'SFProText400', fontSize: 15 },
+  secondary: { color: '#A1A1A6', fontFamily: 'SFProText400', fontSize: 14 },
+  button: { minHeight: 44, justifyContent: 'center', alignItems: 'center', padding: 10, borderRadius: 12, backgroundColor: '#38383A' },
+  days: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  loading: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+});

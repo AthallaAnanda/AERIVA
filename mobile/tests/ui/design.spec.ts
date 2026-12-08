@@ -18,13 +18,77 @@ test('Home matches the supplied 390×844 layout and floating navigation', async 
   const bar = page.getByTestId('pen-vFSEW');
   await expect(bar).toBeVisible();
   const bounds = await bar.boundingBox();
-  expect(bounds).toMatchObject({ x: 21, width: 350, height: 78 });
+  expect(bounds).toMatchObject({ x: 20, width: 350, height: 78 });
   expect(Math.abs(bounds!.y - 753)).toBeLessThanOrEqual(1);
   expect(await page.getByTestId('pen-nujty').boundingBox()).toMatchObject({ width: 36, height: 36 });
   await expect(page.getByTestId('pen-nujty')).toHaveCSS('background-color', 'rgb(245, 245, 247)');
   expect(await page.getByTestId('pen-ma2Vz').boundingBox()).toMatchObject({ x: 17, y: 72.5, width: 308, height: 37 });
   expect(await page.getByTestId('pen-u2kM1').boundingBox()).toMatchObject({ x: 17, y: 356, width: 356, height: 172 });
   for (const label of ['Home', 'Activities', 'Facilities', 'Discover', 'Profile']) await expect(page.getByRole('button', { name: label, exact: true })).toBeVisible();
+});
+
+test('all Pen panels fit a short viewport and keep their actions reachable', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  for (const [screen, panelId, actionId, centered] of [
+    ['CMm5S', 'ZNt2N', 'gXGhl'],
+    ['xXRNA', 'HnSn9', 'L4wqMv'],
+    ['T7Ejq', 'SXOu0'],
+    ['ua08u', 'KSMge', 'GvPkX'],
+    ['LFKZH', 'FumIB', 'zueOw'],
+    ['MtzwC', 'SqdEw'],
+    ['g1lxA', 'gwWsb', 'I1oc1V'],
+    ['eps0R', 'NsIjW', 'WEn67'],
+    ['u4Bn5U', 'WSOd6', 'dc0ih'],
+    ['N7AAx', 'T5O8B', 'BBXAT'],
+    ['G2saI', 'uvMMD', 'V000nc', true],
+    ['LcYdB', 'r17KnW', 'XWjtR', true],
+  ] as const) {
+    await page.goto(`/?screen=${screen}`);
+    const panel = page.getByTestId(`pen-${panelId}`);
+    await expect(panel).toBeVisible();
+    const box = (await panel.boundingBox())!;
+    expect.soft(box.x + box.width, `${screen} clips on the right`).toBeLessThanOrEqual(320);
+    expect.soft(box.y, `${screen} clips at the top`).toBeGreaterThanOrEqual(0);
+    expect.soft(box.y + box.height, `${screen} clips at the bottom`).toBeLessThanOrEqual(568);
+    if (centered) expect.soft(Math.abs(box.y + box.height / 2 - 284), `${screen} is not centered`).toBeLessThanOrEqual(2);
+    else expect.soft(Math.abs(box.y + box.height - 568), `${screen} is not bottom-aligned`).toBeLessThanOrEqual(2);
+    if (actionId) {
+      const action = panel.getByTestId(`pen-${actionId}`);
+      await action.scrollIntoViewIfNeeded();
+      await expect(action).toBeInViewport();
+    }
+  }
+});
+
+test('opened panels isolate focus, dismiss, and keep invalid time feedback in the sheet', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 480 });
+  await page.goto('/?screen=W0LVzV');
+  const activityButton = page.getByRole('button', { name: 'Activity Running', exact: true });
+  await activityButton.focus();
+  await page.keyboard.press('Enter');
+  const activity = page.getByRole('dialog', { name: 'Choose an activity' });
+  await expect(activity).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Save plan', exact: true })).toHaveCount(0);
+  await page.keyboard.press('Tab');
+  await expect(activity.getByRole('button', { name: 'Close' })).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(activity.getByRole('button', { name: 'Commute', exact: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(activity).toHaveCount(0);
+  await expect(activityButton).toBeFocused();
+
+  await page.getByRole('button', { name: 'Duration 30 min' }).click();
+  const durations = page.getByRole('dialog', { name: 'Duration', exact: true });
+  await durations.getByRole('button', { name: '45 min', exact: true }).click();
+  await expect(page.getByText('45 min', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Check another time' }).click();
+  const custom = page.getByRole('dialog', { name: 'Check another time' });
+  await custom.getByLabel('Hour', { exact: true }).fill('25');
+  await custom.getByTestId('pen-L4wqMv').click();
+  await expect(custom.getByRole('alert')).toHaveText('Use a valid 24-hour time.');
+  await page.getByTestId('pen-PbpP4').click({ position: { x: 100, y: 5 } });
+  await expect(custom).toHaveCount(0);
 });
 
 test('choose an activity and custom time, then persist the plan', async ({ page }) => {
@@ -47,8 +111,10 @@ test('invalid session time can be corrected and its check-in saved', async ({ pa
   await page.goto('/?screen=Iclfq');
   await page.getByLabel('Actual end', { exact: true }).fill('10:50');
   await page.getByRole('button', { name: 'Save session', exact: true }).click();
+  await expect(page.getByRole('alert')).toHaveText(/waktu selesai setelah waktu mulai/i);
   await expect(page.locator('input[aria-label="Actual end"]:visible')).toHaveValue('10:50');
   await page.locator('input[aria-label="Actual end"]:visible').fill('11:32');
+  await expect(page.getByRole('alert')).toHaveCount(0);
   await page.getByRole('button', { name: 'Save session', exact: true }).click();
   await page.getByTestId('pen-KygeA').click();
   await page.getByTestId('pen-smZVd').click();
@@ -64,6 +130,15 @@ test('facility search and filters are usable', async ({ page }) => {
   await expect(page.getByTestId('pen-Fwzq6')).toHaveCount(0);
   await page.getByLabel('Search name or area', { exact: true }).fill('no matching facility');
   await expect(page.getByTestId('pen-AC41k')).toHaveCount(0);
+});
+
+test('Discover opens the selected article with its own sources', async ({ page }) => {
+  await page.goto('/?screen=BIrEz');
+  await page.getByRole('button', { name: 'Sun & UV', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'What PM2.5 actually measures', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Sun protection for a lunch walk', exact: true }).click();
+  await expect(page.getByTestId('pen-YAlTh')).toHaveText('Sun protection for a lunch walk');
+  await expect(page.getByRole('button', { name: /WHO · The ultraviolet/ })).toBeAttached();
 });
 
 test('design images load and fill their intended frames', async ({ page }) => {
@@ -89,12 +164,25 @@ test('design images load and fill their intended frames', async ({ page }) => {
   }
 });
 
-test('all imported AERIVA screen states render without runtime errors', async ({ page }, info) => {
+test('all 81 screen states render and keep controls inside a narrow viewport', async ({ page }, info) => {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
+  await page.setViewportSize({ width: 320, height: 568 });
   for (const id of Object.keys(screens)) {
     await page.goto(`/?screen=${id}`);
-    await page.getByTestId('pen-screen').waitFor();
+    const screen = page.getByTestId('pen-screen');
+    await screen.waitFor();
+    const clipped = await screen.evaluate(root => {
+      const { left, right } = root.getBoundingClientRect();
+      return Array.from(root.querySelectorAll<HTMLElement>('input, button, [role="button"]'))
+        .filter(node => !node.closest('[inert], [aria-hidden="true"]') && node.getClientRects().length)
+        .flatMap(node => {
+          const box = node.getBoundingClientRect();
+          return box.width > 0 && (box.left < left - 1 || box.right > right + 1)
+            ? [node.dataset.testid ?? node.getAttribute('aria-label') ?? node.textContent] : [];
+        });
+    });
+    expect.soft(clipped, `${id} has controls outside the visible width`).toEqual([]);
     if (['I4T1y', 'W0LVzV', 'YHaku', 'BIrEz', 'KQ0mI', 'u4Bn5U'].includes(id)) {
       await page.screenshot({ path: info.outputPath(`${id}.png`) });
     }

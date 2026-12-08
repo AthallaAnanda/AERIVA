@@ -61,7 +61,7 @@ export function Account({ exists, signIn }: { exists: (email: string) => boolean
   </Page>;
 }
 
-const coordinates: Record<City, [number, number]> = { Bandung: [-6.92, 107.62], Jakarta: [-6.18, 106.83], Yogyakarta: [-7.8, 110.37] };
+const coordinates: Record<City, [number, number]> = { Bandung: [-6.92, 107.62], Jakarta: [-6.18, 106.83], Yogyakarta: [-7.8, 110.37], Surabaya: [-7.2746, 112.758] };
 const activityArt = [
   [Footprints, color.peach], [Activity, color.lilac], [Bike, color.mint],
   [MapPin, color.peach], [Sun, color.lilac],

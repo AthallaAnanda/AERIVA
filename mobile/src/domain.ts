@@ -1,6 +1,6 @@
 import type { Activity, Hour } from './ApiService';
 
-export const cities = ['Bandung', 'Jakarta', 'Yogyakarta'] as const;
+export const cities = ['Bandung', 'Jakarta', 'Yogyakarta', 'Surabaya'] as const;
 export type City = typeof cities[number];
 export const sensitivities = { air: 'Polusi atau debu', heat: 'Cuaca panas', uv: 'Sinar matahari' };
 export type Sensitivity = keyof typeof sensitivities;
@@ -13,19 +13,25 @@ export const gearLabels: Record<string, string> = {
 };
 export const factors = { air: 'Kualitas udara', heat: 'Panas', uv: 'UV', rain: 'Hujan' };
 export type Factor = keyof typeof factors;
-type CheckIn = { rating: typeof comfortRatings[number]; tags: string[]; levels: Record<Factor, number> };
-export type Session = { id: string; activity: Activity; city: City; start: number; end: number; exposure: [number, number, number] | null; checkIn?: CheckIn };
+type CheckIn = { rating: typeof comfortRatings[number]; tags: string[]; levels: Partial<Record<Factor, number>> };
+export type Session = { id: string; activity: Activity; city: City; area?: string; planId?: string; start: number; end: number; exposure: [number, number, number] | null; checkIn?: CheckIn };
 export type Preferences = {
   city: City; activity: Activity; sensitivity: Sensitivity[]; activeStart: string; activeEnd: string;
-  departStart: string; departEnd: string; returnStart: string; returnEnd: string;
+  departStart: string; departEnd: string; returnStart: string; returnEnd: string; activities?: string[];
+  area?: string;
 };
 export const defaults: Preferences = {
   city: 'Bandung', activity: 'Jalan kaki', sensitivity: [], activeStart: '', activeEnd: '',
   departStart: '', departEnd: '', returnStart: '', returnEnd: '',
 };
-export type PlannedActivity = { id: string; activity: Activity; start: number; end: number; city: City };
+export type PlannedActivity = { id: string; activity: Activity; start: number; end: number; city: City; area?: string; routineId?: string };
+export type WeeklyRoutine = { id: string; activity: Activity; area: string; city: City; days: number[]; time: string; duration: number; createdAt: number };
 export type ProfileData = {
   plans?: PlannedActivity[];
+  routines?: WeeklyRoutine[];
+  skippedOccurrences?: string[];
+  haptics?: boolean;
+  askForCheckIns?: boolean;
   name: string; preferences: Preferences | null; sessions: Session[];
   exposure: boolean; adapt: boolean; hidePattern: boolean;
   notifications: string[]; briefAt: string; quietStart: string; quietEnd: string;
@@ -85,8 +91,8 @@ export function pattern(sessions: readonly Session[]) {
   const rows = sessions.flatMap(session => session.checkIn ? [session.checkIn] : []);
   if (rows.length < 14) return [];
   return (Object.keys(factors) as Factor[]).flatMap(factor => {
-    const high = rows.filter(row => row.levels[factor] >= 2);
-    const low = rows.filter(row => row.levels[factor] < 2);
+    const high = rows.filter(row => (row.levels[factor] ?? -1) >= 2);
+    const low = rows.filter(row => (row.levels[factor] ?? 2) < 2);
     if (high.length < 4 || low.length < 4) return [];
     const uncomfortable = (group: CheckIn[]) => group.filter(row => row.rating === 'Kurang nyaman').length;
     const highCount = uncomfortable(high);
