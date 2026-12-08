@@ -12,25 +12,33 @@ import httpx
 
 
 class Partners:
-    def __init__(self, http):
+    def __init__(self, http, aeriva_bearer=None):
         self.http = http
+        self.aeriva_bearer = aeriva_bearer
         self.deadline = monotonic() + 10
 
     async def get(self, service, path, params=None):
         base = os.getenv(f"{service}_BASE_URL", "").rstrip("/")
-        key = os.getenv(f"{service}_API_KEY")
-        url = urlsplit(base)
-        if url.scheme != "https" or not url.hostname or url.username or url.password or url.query or url.fragment or url.path:
+        try:
+            url = urlsplit(base)
+            if url.scheme != "https" or not url.hostname or url.username or url.password or url.query or url.fragment or url.path:
+                return {"status": "not_configured"}
+        except ValueError:
             return {"status": "not_configured"}
-        if not key:
-            return {"status": "not_configured"}
+        if service == "AERIVA" and self.aeriva_bearer:
+            headers = {"Authorization": f"Bearer {self.aeriva_bearer}"}
+        else:
+            key = os.getenv(f"{service}_API_KEY")
+            if not key:
+                return {"status": "not_configured"}
+            headers = {"X-API-Key": key}
         for attempt in range(2):
             remaining = self.deadline - monotonic()
             if remaining <= 0:
                 break
             try:
                 async with asyncio.timeout(min(remaining, 5)):
-                    response = await self.http.get(base + path, params=params, headers={"X-API-Key": key})
+                    response = await self.http.get(base + path, params=params, headers=headers)
                 if response.status_code in (502, 503, 504) and not response.headers.get("Retry-After") and not attempt:
                     continue
                 if response.status_code == 200:
@@ -39,11 +47,14 @@ class Partners:
                         return {"status": "available", "data": data}
                     break
                 result = {"status": "unavailable", "http_status": response.status_code}
-                if response.headers.get("Retry-After"):
-                    result["retry_after"] = response.headers["Retry-After"]
+                retry_after = response.headers.get("Retry-After", "")
+                if len(retry_after) <= 10 and retry_after.isascii() and retry_after.isdecimal():
+                    result["retry_after"] = retry_after
                 return result
             except (TimeoutError, httpx.TransportError):
                 continue
+            except httpx.InvalidURL:
+                return {"status": "not_configured"}
             except ValueError:
                 break
         return {"status": "unavailable"}
