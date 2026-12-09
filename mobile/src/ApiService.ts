@@ -12,7 +12,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request(base: string, path: string, options: { token?: string; body?: object } = {}): Promise<unknown> {
+async function request(base: string, path: string, options: { token?: string; body?: object; method?: 'PATCH' | 'DELETE' } = {}): Promise<unknown> {
   let url: URL;
   try {
     url = new URL(base);
@@ -24,7 +24,7 @@ async function request(base: string, path: string, options: { token?: string; bo
   const timeout = setTimeout(() => controller.abort(), 12000);
   try {
     const response = await fetch(`${url.origin}${path}`, {
-      method: options.body ? 'POST' : 'GET',
+      method: options.method ?? (options.body ? 'POST' : 'GET'),
       headers: {
         Accept: 'application/json',
         ...(options.body ? { 'Content-Type': 'application/json' } : {}),
@@ -47,6 +47,7 @@ async function request(base: string, path: string, options: { token?: string; bo
         : 'The service could not complete the request.';
       throw new ApiError(response.status, message);
     }
+    if (response.status === 204) return;
     try {
       return await response.json();
     } catch {
@@ -108,7 +109,32 @@ export async function authenticate(email: string, password: string, name?: strin
   return { token, expiresAt, name: user.name, email: user.email };
 }
 
-export const referenceAreas: Readonly<Record<string, { lat: number; lon: number }>> = {
+export async function requestPasswordReset(email: string) {
+  await request(core(), '/api/v1/auth/password-reset', { body: { email } });
+}
+
+export async function updateAccountName(token: string, name: string) {
+  const profile = object(await request(core(), '/api/v1/auth/me', { token, method: 'PATCH', body: { name } }));
+  if (typeof profile.name !== 'string' || !profile.name.trim()) throw new ApiError(502, 'The service did not return your updated name.');
+  return profile.name;
+}
+
+export async function deleteAccount(token: string, password: string) {
+  try {
+    await request(core(), '/api/v1/auth/me', { token, method: 'DELETE', body: { password } });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 403) throw new ApiError(403, 'The password is incorrect.');
+    throw error;
+  }
+}
+
+export type Point = { lat: number; lon: number };
+export function isPoint(raw: unknown): raw is Point {
+  const { lat, lon } = object(raw);
+  return typeof lat === 'number' && Math.abs(lat) <= 90 && typeof lon === 'number' && Math.abs(lon) <= 180;
+}
+
+export const referenceAreas: Readonly<Record<string, Point>> = {
   'Kebayoran Baru, Jakarta Selatan': { lat: -6.2447, lon: 106.8000 },
   'Bandung, Coblong': { lat: -6.8850, lon: 107.6131 },
   'Jakarta Pusat, Gambir': { lat: -6.1766, lon: 106.8306 },
@@ -117,6 +143,32 @@ export const referenceAreas: Readonly<Record<string, { lat: number; lon: number 
   'Setiabudi, Jakarta Selatan': { lat: -6.221, lon: 106.830 },
   'Surabaya, Gubeng': { lat: -7.2746, lon: 112.7580 },
 };
+
+export async function getSessionHistory(token: string, area: string, start: number, end: number) {
+  if (!Object.hasOwn(referenceAreas, area)) return null;
+  const { lat, lon } = referenceAreas[area];
+  const query = new URLSearchParams({
+    lat: String(lat), lon: String(lon), start: new Date(start).toISOString(), end: new Date(end).toISOString(),
+  });
+  const data = object(await request(core(), `/api/v1/environment/session-history?${query}`, { token }));
+  const rows = new Map<number, Record<string, unknown>[]>();
+  if (Array.isArray(data.periods)) for (const raw of data.periods) {
+    const period = object(raw);
+    if (isInstant(period.start) && Array.isArray(period.indicators)) rows.set(Date.parse(period.start), period.indicators.map(object));
+  }
+  const hour = 3600000;
+  const peak = (type: string) => {
+    let highest = -Infinity;
+    for (let instant = Math.floor(start / hour) * hour; instant < end; instant += hour) {
+      const value = rows.get(instant)?.find(item => item.type === type && item.status === 'available')?.value;
+      if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+      highest = Math.max(highest, value);
+    }
+    return Number.isFinite(highest) ? highest : null;
+  };
+  const heat = peak('apparent_temperature'), rain = peak('rain_amount');
+  return heat === null && rain === null ? null : { heat, rain };
+}
 
 const metrics = {
   us_aqi: 'Air quality (US AQI)',
@@ -153,9 +205,9 @@ const forecastFields = { air: 'us_aqi', heat: 'apparent_temperature', uv: 'uv_in
 export type ForecastValues = Record<keyof typeof forecastFields, number | null>;
 export const forecastDay = (offset: number, now = Date.now()) => courtSlotWindow(offset, now).start;
 
-export async function getLiveOutlook(token: string, area: string, day: string, now = Date.now()): Promise<LiveOutlookData> {
-  const point = Object.hasOwn(referenceAreas, area) ? referenceAreas[area] : undefined;
-  if (!point) throw new ApiError(422, 'Choose one of the available areas.');
+export async function getLiveOutlook(token: string, place: string | Point, day: string, now = Date.now()): Promise<LiveOutlookData> {
+  const point = typeof place === 'string' ? (Object.hasOwn(referenceAreas, place) ? referenceAreas[place] : undefined) : place;
+  if (!isPoint(point)) throw new ApiError(422, 'Choose a valid location or one of the available areas.');
   const hour = 3600000;
   const utcHorizon = Math.floor(now / (24 * hour)) * 24 * hour + 5 * 24 * hour;
   const start = new Date(Math.max(Date.parse(day), Math.floor(now / hour) * hour + hour));
@@ -210,12 +262,11 @@ export async function getPartnerCatalog(token: string, source: 'LocalLoop' | 'Co
 
 const facilityPath = '/api/facilities';
 const facilityId = /^[A-Za-z0-9_-]{1,80}$/;
-type Point = { lat: number; lon: number };
 type TimeRange = { start: string; end: string };
 export type PublicFacility = {
   id: string; name: string; type: string; address: string; status: 'open' | 'closed'; location: Point | null;
 };
-type CourtSlot = TimeRange & { unitId: string; status: 'available' | 'full' | 'closed'; remaining: number | null };
+export type CourtSlot = TimeRange & { unitId: string; status: 'available' | 'full' | 'closed'; remaining: number | null };
 
 export function courtSlotWindow(day: number, now = Date.now()): TimeRange {
   // WIB has a fixed UTC+7 offset. Request a full half-open local day.
@@ -224,11 +275,13 @@ export function courtSlotWindow(day: number, now = Date.now()): TimeRange {
   return { start: new Date(start).toISOString(), end: new Date(start + 24 * hour).toISOString() };
 }
 
-function serviceFailure(source: 'CourtSlot' | 'AERIVA', status: number) {
+function serviceFailure(source: 'CourtSlot' | 'LocalLoop' | 'AERIVA', status: number) {
   const message = status === 0 ? 'Tidak bisa terhubung. Periksa koneksi internet lalu coba lagi.'
     : status === 429 ? `${source} sedang menerima terlalu banyak permintaan. Coba lagi nanti.`
     : status === 404 && source === 'CourtSlot' ? 'Fasilitas ini tidak ditemukan di CourtSlot.'
+    : status === 404 && source === 'LocalLoop' ? 'Acara ini tidak lagi tersedia di LocalLoop.'
     : status === 422 && source === 'AERIVA' ? 'Waktu slot berada di luar cakupan prakiraan AERIVA.'
+    : (status === 400 || status === 422) && source === 'LocalLoop' ? 'Pilihan acara atau distrik tidak valid.'
     : status === 400 || status === 422 ? 'Rentang atau pilihan fasilitas tidak valid.'
     : status === 409 ? 'Data ketersediaan berubah. Muat ulang daftar slot.'
     : `${source} belum bisa diakses saat ini.`;
@@ -257,10 +310,7 @@ function parseFacility(raw: unknown): PublicFacility {
       || typeof type !== 'string' || typeof address !== 'string' || (status !== 'open' && status !== 'closed')) {
     throw serviceFailure('CourtSlot', 502);
   }
-  const { lat, lon } = object(location);
-  const point = typeof lat === 'number' && Math.abs(lat) <= 90 && typeof lon === 'number' && Math.abs(lon) <= 180
-    ? { lat, lon } : null;
-  return { id, name, type, address, status, location: point };
+  return { id, name, type, address, status, location: isPoint(location) ? { lat: location.lat, lon: location.lon } : null };
 }
 
 export async function getPublicFacilities(token: string) {
@@ -278,7 +328,10 @@ export async function getPublicFacility(token: string, id: string) {
 
 export async function getFacilitySlots(token: string, id: string, range: TimeRange) {
   if (!facilityId.test(id)) throw serviceFailure('CourtSlot', 400);
-  const data = await courtRequest(`${facilityPath}/${id}/availability?${new URLSearchParams(range)}`, token);
+  return parseSlots(await courtRequest(`${facilityPath}/${id}/availability?${new URLSearchParams(range)}`, token), id, range);
+}
+
+function parseSlots(data: Record<string, unknown>, id: string, range: TimeRange) {
   if (data.facility_id !== id || !Array.isArray(data.slots) || !isInstant(data.updated_at)) {
     throw serviceFailure('CourtSlot', 502);
   }
@@ -304,6 +357,10 @@ export async function getSlotAssessment(token: string, { lat, lon }: Point, { st
   } catch (error) {
     throw serviceFailure('AERIVA', error instanceof ApiError ? error.status : 502);
   }
+  return parseAssessment(data, { start, end });
+}
+
+function parseAssessment(data: Record<string, unknown>, { start, end }: TimeRange) {
   if (!isInstant(data.generated_at) || !Array.isArray(data.periods)
       || (data.data_status !== 'available' && data.data_status !== 'partial')) throw serviceFailure('AERIVA', 502);
   const periods = data.periods.map(raw => {
@@ -318,6 +375,94 @@ export async function getSlotAssessment(token: string, { lat, lon }: Point, { st
     return { start: from, end: to, readings, caution };
   });
   return { generatedAt: data.generated_at, partial: data.data_status === 'partial', periods };
+}
+
+export type LocalEvent = {
+  id: number; title: string; description: string; category: string; location: string;
+  format: 'online' | 'in_person' | null; time: TimeRange | null; point: Point | null;
+};
+type IntegrationResult<T> = { status: 'available'; data: T }
+  | { status: 'unavailable' | 'not_configured' | 'location_required' | 'time_required' | 'not_applicable'; httpStatus?: number };
+
+function parseSource<T>(raw: unknown, parse: (data: Record<string, unknown>) => T): IntegrationResult<T> {
+  const { status, data, http_status: httpStatus } = object(raw);
+  if (status === 'available') {
+    try { return { status, data: parse(object(data)) }; } catch { return { status: 'unavailable', httpStatus: 502 }; }
+  }
+  if (status === 'not_configured' || status === 'location_required' || status === 'time_required' || status === 'not_applicable') return { status };
+  return { status: 'unavailable', httpStatus: typeof httpStatus === 'number' ? httpStatus : 502 };
+}
+
+function requireEvent<T>(result: IntegrationResult<T>) {
+  if (result.status === 'available') return result.data;
+  if (result.status === 'not_configured') throw new ApiError(503, 'Sambungan LocalLoop belum disiapkan.');
+  const status = result.httpStatus;
+  throw serviceFailure('LocalLoop', status === 401 || status === 403 ? 503 : status ?? 502);
+}
+
+const validEventId = (id: unknown): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0;
+const eventText = (value: unknown) => typeof value === 'string' ? value.trim() : '';
+function parseEvent(raw: unknown, expected?: number): LocalEvent {
+  const { id, title, status, description, category, location, event_format: format, starts_at: start, ends_at: end,
+    latitude: lat, longitude: lon } = object(raw);
+  if (!validEventId(id) || (expected !== undefined && id !== expected) || !eventText(title) || status !== 'published') {
+    throw serviceFailure('LocalLoop', 502);
+  }
+  const point = { lat, lon };
+  return { id, title: eventText(title), description: eventText(description), category: eventText(category), location: eventText(location),
+    format: format === 'online' || format === 'in_person' ? format : null,
+    time: isInstant(start) && isInstant(end) && Date.parse(start) < Date.parse(end) ? { start, end } : null,
+    point: isPoint(point) ? point : null };
+}
+
+function eventsRequest(path: string, token: string) {
+  if (!integrator()) throw new ApiError(503, 'URL layanan integrasi belum disiapkan.');
+  return request(integrator(), path, { token });
+}
+
+export async function getLocalEvents(token: string) {
+  return requireEvent(parseSource(await eventsRequest('/api/events', token), ({ items }) => {
+    if (!Array.isArray(items)) throw serviceFailure('LocalLoop', 502);
+    return items.map(item => parseEvent(item)).sort((a, b) =>
+      (a.time ? Date.parse(a.time.start) : Infinity) - (b.time ? Date.parse(b.time.start) : Infinity) || a.id - b.id);
+  }));
+}
+
+export async function getLocalEvent(token: string, id: number) {
+  if (!validEventId(id)) throw serviceFailure('LocalLoop', 400);
+  return requireEvent(parseSource(await eventsRequest(`/api/events/${id}`, token), data => parseEvent(data, id)));
+}
+
+export async function getEventOutlook(token: string, id: number, point?: Point) {
+  if (!validEventId(id) || (point && !isPoint(point))) throw serviceFailure('LocalLoop', 400);
+  const query = new URLSearchParams({ event_id: String(id) });
+  if (point) { query.set('lat', String(point.lat)); query.set('lon', String(point.lon)); }
+  const response = object(await eventsRequest(`/api/event-outlook?${query}`, token));
+  const event = requireEvent(parseSource(response.event, data => parseEvent(data, id)));
+  return { event, environment: parseSource(response.environment, data => {
+    if (!event.time || event.format !== 'in_person') throw serviceFailure('AERIVA', 502);
+    return parseAssessment(data, event.time);
+  }) };
+}
+
+export async function getVisitPreview(token: string, eventId: number, id: string, { start, end }: CourtSlot) {
+  if (!validEventId(eventId) || !facilityId.test(id) || !isInstant(start) || !isInstant(end) || Date.parse(start) >= Date.parse(end)) {
+    throw serviceFailure('CourtSlot', 400);
+  }
+  const range = { start, end };
+  const query = new URLSearchParams({ event_id: String(eventId), facility_id: id, ...range });
+  const result = object(await eventsRequest(`/api/visit-preview?${query}`, token));
+  if (result.is_reservation_confirmation !== false) throw new ApiError(502, 'Pratinjau kunjungan belum bisa dimuat.');
+  return {
+    event: parseSource(result.event, data => parseEvent(data, eventId)),
+    facility: parseSource(result.facility, data => {
+      const facility = parseFacility(data);
+      if (facility.id !== id) throw serviceFailure('CourtSlot', 502);
+      return facility;
+    }),
+    availability: parseSource(result.availability, data => parseSlots(data, id, range)),
+    environment: parseSource(result.environment, data => parseAssessment(data, range)),
+  };
 }
 
 export type Hour = { hour: number; at: number; temperature: number; rain: number; aqi: number; uv: number; humidity: number; sunny: boolean };

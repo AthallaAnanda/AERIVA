@@ -1,5 +1,5 @@
 import type { ComponentRef, ReactNode } from 'react';
-import { createContext, useContext, useEffect, useRef } from 'react';
+import { createContext, Fragment, useContext, useEffect, useRef } from 'react';
 import { useIsFocused } from '@react-navigation/native';
 import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { TextInputProps, TextStyle, ViewStyle } from 'react-native';
@@ -11,6 +11,7 @@ import screenData from './screens.json';
 import { penAssets } from './assets';
 import iconData from './icons.json';
 import { PanelLayer } from './PanelLayer';
+import { AreaMap } from './AreaMap';
 
 export type PenNode = {
   id: string; name?: string; type: string; children?: PenNode[]; enabled?: boolean;
@@ -25,8 +26,8 @@ export type PenNode = {
 };
 type PenFill = { type: string; url?: string; mode?: string; rotation?: number; colors?: { color: string; position: number }[] };
 export type NodeBinding = {
-  onPress?: () => void; content?: string; hidden?: boolean; style?: ViewStyle & TextStyle;
-  input?: TextInputProps; label?: string; selected?: boolean; children?: ReactNode;
+  onPress?: () => void; content?: string; hidden?: boolean; disabled?: boolean; style?: ViewStyle & TextStyle;
+  input?: TextInputProps; label?: string; selected?: boolean; children?: ReactNode; overlay?: ReactNode;
 };
 export type BindNode = (node: PenNode, ancestors: PenNode[]) => NodeBinding | undefined;
 const Bindings = createContext<BindNode>(() => undefined);
@@ -139,7 +140,10 @@ export function NativeNode({ node, ancestors = [], style: override }: { node: Pe
   if (node.enabled === false || binding?.hidden) return null;
   const parent = ancestors.at(-1);
   const action = insideAction ? undefined : binding?.onPress;
-  const accessibility = { accessibilityRole: action ? 'button' as const : undefined, accessibilityLabel: binding?.label ?? (action ? nodeText(node) || node.name : undefined), accessibilityState: binding?.selected === undefined ? undefined : { selected: binding.selected } };
+  const accessibility = { accessibilityRole: action ? 'button' as const : undefined,
+    accessibilityLabel: binding?.label ?? (action ? nodeText(node) || node.name : undefined),
+    accessibilityState: binding?.selected === undefined ? undefined : { selected: binding.selected },
+    'aria-pressed': Platform.OS === 'web' && action ? binding?.selected : undefined };
   if (node.type === 'text') {
     const style = [textStyle(node, parent), override, binding?.style];
     if (binding?.input) return <TextInput testID={`pen-${node.id}`} {...binding.input} accessibilityLabel={binding.label ?? binding.input.accessibilityLabel ?? node.name} placeholderTextColor={token('$av-text-2')}
@@ -161,12 +165,15 @@ export function NativeNode({ node, ancestors = [], style: override }: { node: Pe
       : <BlurView pointerEvents="none" tint="dark" intensity={node.effect.radius * 2.5} style={[StyleSheet.absoluteFill, radiusStyle(node.cornerRadius)]} /> : null}
     <Background node={node} />
     {binding && 'children' in binding ? binding.children : node.children?.map((child, i) => <NativeNode key={`${child.id}-${i}`} node={child} ancestors={[...ancestors, node]} />)}
+    {binding?.overlay}
   </ActionOwner.Provider>;
-  return action ? <Pressable testID={`pen-${node.id}`} {...accessibility} onPress={action} style={({ pressed }) => [style, pressed && { opacity: 0.75 }]}>{content}</Pressable> : <View testID={`pen-${node.id}`} style={style}>{content}</View>;
+  return action ? <Pressable testID={`pen-${node.id}`} {...accessibility} disabled={binding?.disabled} onPress={action}
+    style={({ pressed }) => [style, pressed && { opacity: 0.75 }]}>{content}</Pressable> : <View testID={`pen-${node.id}`} style={style}>{content}</View>;
 }
 
-export function PenScreen({ screenId, bind, bottomInset = 0, extra, onDismiss, notice }: {
-  screenId: string; bind: BindNode; bottomInset?: number; extra?: ReactNode; onDismiss: () => void; notice?: ReactNode;
+export function PenScreen({ screenId, bind, bottomInset = 0, extra, afterSubtitle, onDismiss, notice, compactCalendar = false }: {
+  screenId: string; bind: BindNode; bottomInset?: number; extra?: ReactNode; onDismiss: () => void; notice?: ReactNode; compactCalendar?: boolean;
+  afterSubtitle?: ReactNode;
 }) {
   const focused = useIsFocused();
   const backgroundRef = useRef<ComponentRef<typeof View>>(null);
@@ -187,8 +194,10 @@ export function PenScreen({ screenId, bind, bottomInset = 0, extra, onDismiss, n
       const ancestors = embedded?.children?.includes(child) ? [screen, embedded] : [screen];
       if (child.name?.toLowerCase() === 'status bar') return Platform.OS === 'web' ? <NativeNode key={child.id} node={child} ancestors={ancestors} /> : null;
       if (child.name === 'Bottom safe-area reservation') return <View key={child.id} style={{ height: hasTabs ? 100 + Math.max(0, bottomInset - 16) : bottomInset }} />;
-      if (child.name === 'Tab Bar Wrapper') return <NativeNode key={child.id} node={child} ancestors={ancestors}
-        style={{ top: undefined, bottom: -3, width: '100%', paddingHorizontal: 8, paddingBottom: Math.max(16, bottomInset) }} />;
+      // The Pen y-coordinate is tied to the artboard height, not the viewport.
+      if (child.name === 'Tab Bar Wrapper') return <NativeNode key={child.id}
+        node={{ ...child, layoutPosition: undefined }} ancestors={ancestors}
+        style={{ position: 'absolute', left: 0, right: 0, bottom: -3, paddingHorizontal: 8, paddingBottom: Math.max(16, bottomInset) }} />;
       if (child.name === 'Foot' && notice) return <View key={child.id} style={{ gap: 8 }}>
         <View style={{ marginHorizontal: 16 }}>{notice}</View>
         <NativeNode node={child} ancestors={ancestors} />
@@ -197,7 +206,10 @@ export function PenScreen({ screenId, bind, bottomInset = 0, extra, onDismiss, n
         const bodyStyle = nodeStyle(child, embedded ?? screen);
         return <ScrollView key={child.id} style={{ flex: 1 }} contentContainerStyle={[bodyStyle, { flexBasis: 'auto', minHeight: '100%', height: undefined }]}
           keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-          {child.children?.map(n => <NativeNode key={n.id} node={n} ancestors={[...ancestors, child]} />)}
+          {child.children?.map(n => <Fragment key={n.id}>
+            <NativeNode node={n} ancestors={[...ancestors, child]} />
+            {n.name === 'Disc Sub' && afterSubtitle}
+          </Fragment>)}
           {extra}
         </ScrollView>;
       }
@@ -227,7 +239,8 @@ export function PenScreen({ screenId, bind, bottomInset = 0, extra, onDismiss, n
           active={focused} centered={frame.centered} bottomInset={bottomInset} onDismiss={onDismiss}
           gap={Number(style.gap ?? 12)} surface={{
             paddingLeft: style.paddingLeft ?? style.padding, paddingRight: style.paddingRight ?? style.padding,
-            paddingTop: style.paddingTop ?? style.padding, paddingBottom: style.paddingBottom ?? style.padding,
+            paddingTop: compactCalendar ? 8 : style.paddingTop ?? style.padding,
+            paddingBottom: compactCalendar ? 12 : style.paddingBottom ?? style.padding,
             gap: style.gap, backgroundColor: style.backgroundColor,
             ...(Platform.OS === 'web' && panel.effect?.type === 'background_blur'
               ? { backdropFilter: `blur(${panel.effect.radius / 2}px)` } as ViewStyle : {}),
@@ -237,17 +250,15 @@ export function PenScreen({ screenId, bind, bottomInset = 0, extra, onDismiss, n
           {panelKids.filter(child => child !== header).map(child => <NativeNode key={child.id} node={child}
             ancestors={[...ancestors, panel]} style={child.height === 'fill_container' ? { flexGrow: 0, flexBasis: 'auto' } : undefined} />)}
         </PanelLayer>
-      </> : parts.length ? <>
-        <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-          {parts.map((child, index) => <NativeNode key={child.id} node={child} ancestors={[screen]}
-            style={index === 0 ? { width: '100%', height: '100%' } : child.type === 'ellipse'
-              ? { top: '50%', left: '50%', marginLeft: -(Number(child.width) || 0) / 2, marginTop: -(Number(child.height) || 0) / 2 } : undefined} />)}
-        </View>
-        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ flexGrow: 1, justifyContent: 'space-between', paddingBottom: bottomInset }}
-          keyboardShouldPersistTaps="handled">
-          {renderBody(children.filter(child => !parts.includes(child)))}
-        </ScrollView>
-      </> : renderBody(children)}
+      </> : parts.length ? <AreaMap bottomInset={bottomInset}
+        map={parts.filter((child, index) => index === 0 || child.type === 'ellipse').map(child => <NativeNode
+          key={child.id} node={child} ancestors={[screen]}
+          style={child.type === 'ellipse' ? { top: '50%', left: '50%', marginLeft: -(Number(child.width) || 0) / 2, marginTop: -(Number(child.height) || 0) / 2 }
+            : { width: '100%', height: '100%' }} />)}
+        overlay={renderBody(parts.filter((child, index) => index > 0 && child.type !== 'ellipse'))}
+        header={renderBody(children.filter(child => !parts.includes(child)).slice(0, 1))}
+        footer={renderBody(children.filter(child => !parts.includes(child)).slice(1))}
+      /> : renderBody(children)}
     </View>
   </Bindings.Provider>;
 }

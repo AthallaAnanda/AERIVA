@@ -2,11 +2,53 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ApiError, authenticate, courtSlotWindow, forecastDay, getFacilitySlots, getLiveOutlook, getPartnerCatalog,
-  getPublicFacilities, getPublicFacility, getSlotAssessment,
+  getPublicFacilities, getPublicFacility, getSlotAssessment, getLocalEvents, getLocalEvent, getEventOutlook, getVisitPreview,
 } from '../src/ApiService.ts';
 
 process.env.EXPO_PUBLIC_AERIVA_BASE_URL = 'https://core.example';
 process.env.EXPO_PUBLIC_INTEGRATION_URL = 'https://integration.example';
+
+test('LocalLoop reads use the integrator with JWT, reject nonpublished events and distinguish partner failure', async t => {
+  const event = { id: 7, title: 'Community Day', status: 'published', event_format: 'in_person',
+    latitude: -6.9, longitude: null, participants: ['private'] };
+  let payload = { status: 'unavailable', http_status: 401 };
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json(payload));
+  await assert.rejects(getLocalEvents('jwt-test'), { status: 503 });
+  payload = { status: 'available', data: { items: [{ ...event, status: 'draft' }] } };
+  await assert.rejects(getLocalEvents('jwt-test'), { status: 502 });
+  payload = { status: 'available', data: { items: [event] } };
+  assert.deepEqual(await getLocalEvents('jwt-test'), [{
+    id: 7, title: 'Community Day', category: '', description: '', format: 'in_person', location: '', time: null, point: null,
+  }]);
+  payload = { status: 'available', data: { ...event, id: 9 } };
+  await assert.rejects(getLocalEvent('jwt-test', 7), { status: 502 });
+  payload = { event: { status: 'available', data: event }, environment: { status: 'location_required' } };
+  assert.equal((await getEventOutlook('jwt-test', 7)).environment.status, 'location_required');
+  const [url, request] = fetch.mock.calls.at(-1).arguments;
+  assert.equal(url, 'https://integration.example/api/event-outlook?event_id=7');
+  assert.equal(request.headers.Authorization, 'Bearer jwt-test');
+  assert.equal(request.headers['X-API-Key'], undefined);
+  assert.equal(request.method, 'GET');
+});
+
+test('visit preview uses the exact selected range and preserves successful sources when another fails', async t => {
+  const start = '2026-12-09T04:00:00Z', end = '2026-12-09T05:00:00Z';
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    event: { status: 'available', data: { id: 7, title: 'Community Day', status: 'published' } },
+    facility: { status: 'available', data: { id: 'park-a', name: 'Park', type: 'park', address: 'Bandung', status: 'open' } },
+    availability: { status: 'unavailable', http_status: 429 },
+    environment: { status: 'available', data: { generated_at: start, data_status: 'partial', periods: [] } },
+    is_reservation_confirmation: false,
+  }));
+  const result = await getVisitPreview('jwt-test', 7, 'park-a', { start, end, unitId: 'unit', status: 'available', remaining: 1 });
+  const [url, request] = fetch.mock.calls[0].arguments;
+  assert.deepEqual(Object.fromEntries(new URL(url).searchParams), { event_id: '7', facility_id: 'park-a', start, end });
+  assert.equal(request.method, 'GET');
+  assert.equal(result.event.data.title, 'Community Day');
+  assert.equal(result.facility.data.name, 'Park');
+  assert.deepEqual(result.availability, { status: 'unavailable', httpStatus: 429 });
+  assert.equal(result.environment.data.partial, true);
+});
 
 test('uses the core-issued JWT, not the password, for authenticated endpoints', async t => {
   const fetch = t.mock.method(globalThis, 'fetch', async url => {
@@ -101,6 +143,21 @@ test('requests 24 hourly periods even when today has only two hours left in WIB'
   assert.equal(data.rainMode, 'B');
   assert.equal(data.warning, null);
   assert.equal(data.warnings.length, 1);
+});
+
+test('uses supplied coordinates without snapping to a reference district', async t => {
+  const now = Date.parse('2026-12-08T07:00:00Z');
+  const day = forecastDay(0, now);
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    generated_at: new Date(now).toISOString(), warning_status: 'available', periods: [],
+  }));
+  await getLiveOutlook('jwt-test', { lat: -8.647219, lon: 115.229871 }, day, now);
+  const { searchParams } = new URL(fetch.mock.calls[0].arguments[0]);
+  assert.equal(searchParams.get('lat'), '-8.647219');
+  assert.equal(searchParams.get('lon'), '115.229871');
+  await assert.rejects(getLiveOutlook('jwt-test', { lat: 91, lon: 115 }, day, now), { status: 422 });
+  await assert.rejects(getLiveOutlook('jwt-test', { lat: 0, lon: NaN }, day, now), { status: 422 });
+  assert.equal(fetch.mock.callCount(), 1);
 });
 
 test('keeps empty and unavailable partner catalogs distinct', async t => {

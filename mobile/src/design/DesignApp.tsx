@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { ActivityIndicator, Linking, Modal, Platform, ScrollView, Share, Text, Vibration, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, AppState, Keyboard, Linking, Modal, Platform, ScrollView, Share, Text, TextInput, useWindowDimensions, Vibration, View } from 'react-native';
 import { DarkTheme, NavigationContainer, useNavigationContainerRef } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -7,20 +7,28 @@ import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-cont
 import { StatusBar } from 'expo-status-bar';
 import { useFonts } from 'expo-font';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { ApiError, authenticate, demoMode, forecastDay, referenceAreas, validateSignIn } from '../ApiService';
+import { ApiError, authenticate, deleteAccount, demoMode, forecastDay, isPoint, referenceAreas, requestPasswordReset, updateAccountName, validateSignIn } from '../ApiService';
 import { defaults, dayTime, localClock, localDay, minutes, sessionError, toggle as toggleItem } from '../domain';
 import type { PlannedActivity, Preferences, Sensitivity, Session } from '../domain';
-import type { Activity, UserSession } from '../ApiService';
+import type { Activity, CourtSlot, Point, UserSession } from '../ApiService';
 import { useLocalProfile } from '../local';
 import { NativeNode, PenScreen, descendants, hasPenPanel, nodeText, screens } from './PenNative';
 import type { BindNode, NodeBinding, PenNode } from './PenNative';
 import { PanelLayer } from './PanelLayer';
+import { getDevicePoint } from './deviceLocation';
 import { forecastBinding, forecastScreens, useLiveForecast } from './liveForecast';
 import { CourtButton, CourtFacilities, CourtFacilityDetail } from './CourtFacilities';
+import { LocalEventDetail, LocalEvents, VisitPreview } from './LocalEvents';
+import { CommuteDropdown, commuteOptions, commuteOptionLabel } from './CommuteDropdown';
+import { SessionHistory } from './SessionHistory';
+import { alertNames, alertSchedule } from './alertSchedule';
+import { deviceAlertPermission, supportsDeviceAlerts, syncDeviceAlerts } from './deviceAlerts';
+import { publishForecastWidget } from './forecastWidget';
 import { activityNames, clockRange, dateLabel, dayMs, plansForDay, planScore, suggestedTimes } from './activityFlow';
 import { articles } from './referenceContent';
 
-type Routes = Record<string, { facilityId: string } | undefined>;
+type RouteParams = { facilityId?: string; eventId?: number; slot?: CourtSlot };
+type Routes = Record<string, RouteParams | undefined>;
 const Stack = createNativeStackNavigator<Routes>();
 type Navigation = NativeStackNavigationProp<Routes>;
 type Insets = ReturnType<typeof useSafeAreaInsets>;
@@ -35,6 +43,10 @@ const ids = {
   checkin: 'u4Bn5U', savedCheckin: 'rDWlB', insights: 'DmI6a', facilities: 'YHaku', discover: 'BIrEz', profile: 'KQ0mI',
 };
 const defaultArea = 'Kebayoran Baru, Jakarta Selatan';
+type Place = { area: string; coordinates?: Point };
+const defaultPlace: Place = { area: defaultArea };
+const currentLocation = 'Current location';
+const formatPoint = ({ lat, lon }: Point) => `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
 const tabScreens: Record<string, string> = { 'Tab Home': ids.home, 'Tab Journal': ids.upcoming, 'Tab Facilities': ids.facilities, 'Tab Discover': ids.discover, 'Tab Profile': ids.profile };
 const onboarding = [ids.intro, ids.location, ids.sensitivity, ids.activities, ids.commute, ids.summary];
 const activityLabels: Record<string, Activity> = { Running: 'Lari', Cycling: 'Bersepeda', Walking: 'Jalan kaki', Commute: 'Perjalanan harian' };
@@ -58,10 +70,12 @@ const monthLabel = new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'nume
 const areaCity = (area: string) => area.includes('Bandung') ? 'Bandung' as const
   : area.includes('Surabaya') ? 'Surabaya' as const : 'Jakarta' as const;
 const referenceRow = descendants(screens[ids.location]).find(node => node.id === 'rQOro')!;
+const sampleHospitalAddress = descendants(screens.ccIJ9).find(node => node.id === 'PnDeL')!.content!;
 const referenceFacilities = (screens[ids.facilities].children?.find(node => node.name === 'Body')?.children ?? [])
   .filter(node => node.name?.startsWith('Facility ')).map(node => {
     const field = (name: string) => descendants(node).find(child => child.name === name)?.content ?? '';
-    return { id: node.id, name: field('Fac Name'), type: field('Fac Type'), address: field('Facility address') };
+    return { id: node.id, name: field('Fac Name'), type: field('Fac Type'),
+      address: node.id === 'AC41k' ? sampleHospitalAddress : field('Facility address') };
   });
 const matchesFacility = (facility: typeof referenceFacilities[number], filter: string, query: string) =>
   (filter === 'All' || facility.type.toLowerCase().includes(filter === 'Puskesmas' ? 'community health' : filter.toLowerCase()))
@@ -87,25 +101,32 @@ const gearReasons: Record<string, string> = {
   mask: 'Optional for dusty or polluted areas.',
 };
 const emptyCommute = { departStart: '', departEnd: '', returnStart: '', returnEnd: '' };
-const commuteFields = {
-  FKUMZ: ['departStart', 'Morning start'], CSmt3: ['departEnd', 'Morning end'],
-  ksZct: ['returnStart', 'Evening start'], HqFTP: ['returnEnd', 'Evening end'],
-} as const;
+const commuteFields = [
+  ['hxdeb', 'FKUMZ', 'departStart', 'Morning start'], ['pwPN4', 'CSmt3', 'departEnd', 'Morning end'],
+  ['vd07y', 'ksZct', 'returnStart', 'Evening start'], ['GyISL', 'HqFTP', 'returnEnd', 'Evening end'],
+] as const;
+const cancelWidth = { width: 'auto' as const, minWidth: 48, paddingHorizontal: 10 };
 const commuteRange = (start?: string, end?: string) => start && end ? `${start}–${end} WIB` : null;
 
 export default function DesignApp() {
+  const preview = demoMode && Platform.OS === 'web' && typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('screen') : null;
   const [loaded, fontError] = useFonts(fonts);
+  const { height: viewportHeight } = useWindowDimensions();
   const local = useLocalProfile();
   const navigator = useNavigationContainerRef<Routes>();
   const [session, setSession] = useState<UserSession | null>(null);
   const [signingIn, setSigningIn] = useState(false);
+  const [accountBusy, setAccountBusy] = useState(false);
+  const [deletion, setDeletion] = useState<{ password: string; error: string }>();
   const [email, setEmail] = useState(demoMode ? 'rani@aeriva.app' : '');
   const [name, setName] = useState(demoMode ? 'Rani Prameswari' : '');
   const [password, setPassword] = useState(demoMode ? 'Aeriva24' : '');
   const [confirm, setConfirm] = useState(demoMode ? 'Aeriva24' : '');
   const [visiblePassword, setVisiblePassword] = useState(false);
   const [error, setError] = useState('');
-  const [area, setArea] = useState(defaultArea);
+  const [homePlace, setHomePlace] = useState<Place>(defaultPlace);
+  const area = homePlace.area;
+  const setArea = (name: string) => setHomePlace({ area: name });
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('All');
   const [topic, setTopic] = useState('All');
@@ -113,26 +134,34 @@ export default function DesignApp() {
   const [referenceFacility, setReferenceFacility] = useState(referenceFacilities[0]);
   const [selectedDay, setSelectedDay] = useState(24);
   const [forecastOffset, setForecastOffset] = useState(0);
-  const forecast = useLiveForecast(session?.token, area, forecastDay(forecastOffset));
+  const forecast = useLiveForecast(session?.token, area, forecastDay(forecastOffset), homePlace.coordinates);
   const [focusedRoute, setFocusedRoute] = useState('');
   const [planOffset, setPlanOffset] = useState(0);
   const [upcomingOffset, setUpcomingOffset] = useState(0);
-  const [planArea, setPlanArea] = useState(area);
+  const [planPlace, setPlanPlace] = useState<Place>(defaultPlace);
+  const planArea = planPlace.area;
   const [sessionArea, setSessionArea] = useState(area);
-  const [pendingArea, setPendingArea] = useState(area);
-  const [areaQuery, setAreaQuery] = useState('');
+  const [pendingPlace, setPendingPlace] = useState<Place>(defaultPlace);
+  const [areaQuery, setAreaQuery] = useState(preview === 'hXlRH' ? 'Kebayoran' : '');
   const [locating, setLocating] = useState(false);
+  const locationRequest = useRef<symbol | undefined>(undefined);
+  const cancelLocation = () => {
+    if (!locationRequest.current) return;
+    locationRequest.current = undefined;
+    setLocating(false);
+  };
   const [editingPlan, setEditingPlan] = useState<PlannedActivity>();
   const [activePlanId, setActivePlanId] = useState<string>();
   const [loggingPlan, setLoggingPlan] = useState<PlannedActivity>();
-  const [calendarMonth, setCalendarMonth] = useState(() => `${localDay().slice(0, 7)}-01`);
-  const [loggedDay, setLoggedDay] = useState(() => localDay());
+  const [calendarMonth, setCalendarMonth] = useState(() => `${(demoMode ? fixtureDate : localDay()).slice(0, 7)}-01`);
+  const [loggedDay, setLoggedDay] = useState(() => demoMode ? fixtureDate : localDay());
   const [insightsActivity, setInsightsActivity] = useState<Activity>('Lari');
-  const planForecast = useLiveForecast(planScreens.has(focusedRoute) ? session?.token : undefined, planArea, forecastDay(planOffset));
+  const planForecast = useLiveForecast(planScreens.has(focusedRoute) ? session?.token : undefined,
+    planArea, forecastDay(planOffset), planPlace.coordinates);
   const [selectedActivity, setSelectedActivity] = useState('Running');
   const [duration, setDuration] = useState(30);
   const [routineStart, setRoutineStart] = useState('07:00');
-  const [selectedWindow, setSelectedWindow] = useState(demoMode ? '10:30' : '');
+  const [selectedWindow, setSelectedWindow] = useState('');
   const [customHour, setCustomHour] = useState('14');
   const [customMinute, setCustomMinute] = useState('15');
   const [logStart, setLogStart] = useState('11:04');
@@ -147,10 +176,47 @@ export default function DesignApp() {
   const [areaReturn, setAreaReturn] = useState(ids.log);
   const [pickerReturn, setPickerReturn] = useState(ids.plan);
   const [viewReady, setViewReady] = useState(false);
-  const [commuteDraft, setCommuteDraft] = useState(emptyCommute);
+  const [commuteDraft, setCommuteDraft] = useState(demoMode
+    ? { departStart: '06:30', departEnd: '08:00', returnStart: '16:30', returnEnd: '18:00' } : emptyCommute);
   const [commuteError, setCommuteError] = useState('');
   const [choice, setChoice] = useState<{ title: string; options: string[]; pick: (value: string) => void } | { title: string; message: string }>();
+  const [alertsAllowed, setAlertsAllowed] = useState(false);
+  const nativeFeatures = supportsDeviceAlerts && !demoMode;
+  const nowProfile = session ? local.profile : undefined;
+  const currentForecast = forecastOffset === 0 && !forecast.error ? forecast.data : undefined;
+  const snapshotScope = JSON.stringify([session?.email, area, homePlace.coordinates]);
+  const lastHome = useRef<{ scope: string; data?: typeof currentForecast } | undefined>(undefined);
   const dismissChoice = () => setChoice(undefined);
+
+  useEffect(() => {
+    if (!nativeFeatures) return;
+    const check = () => { void deviceAlertPermission().then(setAlertsAllowed).catch(() => setAlertsAllowed(false)); };
+    check();
+    const subscription = AppState.addEventListener('change', state => { if (state === 'active') check(); });
+    return () => subscription.remove();
+  }, [nativeFeatures]);
+  useEffect(() => {
+    if (!nativeFeatures || !local.ready) return;
+    if (!nowProfile && local.email) return; // Keep saved widgets and reminders while waiting for login after a restart.
+    if (currentForecast || lastHome.current?.scope !== snapshotScope) lastHome.current = { scope: snapshotScope, data: currentForecast };
+    const savedForecast = lastHome.current?.data;
+    const now = Date.now();
+    const plans = nowProfile ? Array.from({ length: 7 }, (_, i) => plansForDay(nowProfile, localDay(now + i * dayMs))).flat() : [];
+    void syncDeviceAlerts(nowProfile && alertsAllowed ? alertSchedule(nowProfile, savedForecast, plans, now) : [])
+      .catch(() => setError('Device reminders could not be updated.'));
+    if (!nowProfile || !savedForecast?.periods.length) {
+      void publishForecastWidget(null).catch(() => undefined);
+    } else {
+      const period = savedForecast.periods.find(item => Date.parse(item.start) >= now - 3600000);
+      const activity = nowProfile.widgetActivity ?? nowProfile.preferences?.activity ?? 'Aktivitas luar ruang';
+      const next = suggestedTimes(savedForecast, localDay(now), 30, activity, nowProfile.preferences?.sensitivity ?? [], now)[0];
+      void publishForecastWidget({
+        updatedAt: savedForecast.generatedAt, area: nowProfile.widgetCity ? area.split(', ')[0] : undefined,
+        air: period?.values.air ?? null, rain: period?.values.rainChance ?? null,
+        next: next ? `Next ${localClock(next.start)}` : undefined, activity: activityNames[activity],
+      }).catch(() => undefined);
+    }
+  }, [alertsAllowed, area, currentForecast, local.email, local.ready, nativeFeatures, nowProfile, snapshotScope]);
 
   useEffect(() => {
     if (Platform.OS === 'web') return;
@@ -166,7 +232,7 @@ export default function DesignApp() {
     void AsyncStorage.getItem('aeriva:design-preferences:v1').then(saved => {
       if (saved) {
         const value = JSON.parse(saved);
-        if (demoMode && typeof value.area === 'string') setArea(value.area);
+        if (demoMode && typeof value.area === 'string' && Object.hasOwn(referenceAreas, value.area)) setArea(value.area);
         if (value.checked && typeof value.checked === 'object') setChecked(value.checked);
       }
     }).catch(() => undefined).finally(() => setViewReady(true));
@@ -185,7 +251,7 @@ export default function DesignApp() {
   }, [session, navigator]);
 
   const toggle = (key: string, initial = false) => setChecked(current => ({ ...current, [key]: !(current[key] ?? initial) }));
-  function renderScreen(id: string, navigation: Navigation, insets: Insets, facilityId?: string) {
+  function renderScreen(id: string, navigation: Navigation, insets: Insets, params?: RouteParams) {
     const go = (target: string) => { setError(''); navigation.navigate(target); };
     const signedIn = demoMode ? Boolean(local.email) : Boolean(session);
     const back = () => {
@@ -199,15 +265,34 @@ export default function DesignApp() {
       setError('');
       navigation.reset({ index: 0, routes: [{ name: ids.login }] });
     };
-    if (id === 'courtFacility') return session && facilityId ? <CourtFacilityDetail
-      key={facilityId} id={facilityId} token={session.token} signInAgain={signOut} back={back}
-      top={insets.top} bottom={insets.bottom} /> : null;
+    const { facilityId, eventId, slot } = params ?? {};
+    const partnerPage = session && { token: session.token, signInAgain: signOut, back, top: insets.top, bottom: insets.bottom };
+    if (id === 'localEvents') return partnerPage && <LocalEvents {...partnerPage}
+      select={eventId => navigation.navigate('localEvent', { eventId })} />;
+    if (id === 'localEvent') return partnerPage && eventId ? <LocalEventDetail key={eventId} {...partnerPage} id={eventId}
+      planVisit={() => navigation.navigate('visitFacility', { eventId })}
+      chooseArea={pick => setChoice({ title: 'Pilih distrik outlook', options: Object.keys(referenceAreas), pick })} /> : null;
+    if (id === 'visitFacility') return partnerPage && eventId ? <ScrollView contentContainerStyle={{ padding: 20, gap: 16,
+      paddingTop: insets.top + 16, paddingBottom: insets.bottom + 24 }}>
+      <CourtButton label="Kembali ke detail acara" onPress={back} />
+      <CourtFacilities {...partnerPage} selectFacility={facilityId => navigation.navigate('courtFacility', { facilityId, eventId })} />
+    </ScrollView> : null;
+    if (id === 'visitPreview') return partnerPage && eventId && facilityId && slot
+      ? <VisitPreview {...partnerPage} {...{ eventId, facilityId, slot }} /> : null;
+    if (id === 'courtFacility') return partnerPage && facilityId ? <CourtFacilityDetail
+      key={facilityId} id={facilityId} {...partnerPage}
+      selectVisitSlot={eventId ? slot => navigation.navigate('visitPreview', { facilityId, eventId, slot }) : undefined} /> : null;
     const healthcarePreview = id === 'healthcareReference';
     const editingUsualTime = id === 'usualTimeSettings';
     const editingCommute = id === 'commuteSettings' || editingUsualTime;
     const editingLocation = id === 'locationSettings';
     const editingActivities = id === 'activitySettings';
     const sessionForm = [ids.log, 'Lesqj', 'pWky7'].includes(id);
+    const mapPicker = ['eLIx7', 'AjkkL', 'hXlRH'].includes(id);
+    const locationForm = [ids.location, 'b0dXO'].includes(id) || editingLocation;
+    const compactCalendar = id === 'g1lxA' && viewportHeight - insets.top - insets.bottom < 460;
+    const dateRowHeight = compactCalendar ? 36 : 44;
+    const demoWindow = selectedWindow || (id === 'oV8Th' ? '14:15' : id === 'T0XY8' ? '11:00' : '10:30');
     const prefs = local.profile?.preferences;
     const article = articles[articleId];
     const chosenSensitivity = Object.entries(sensitivityChoices).flatMap(([label, key]) => checked[`Option ${label}`] ? [key] : []);
@@ -235,6 +320,7 @@ export default function DesignApp() {
     const usableForecast = planForecast.loading || planForecast.error ? undefined : planForecast.data;
     const candidates = !demoMode && planScreens.has(id) ? suggestedTimes(usableForecast, planDay, duration, selectedKind, prefs?.sensitivity ?? []) : [];
     const plannedStart = selectedWindow ? dayTime(planDay, selectedWindow) : candidates[0]?.start ?? NaN;
+    const alternatives = id === 'oV8Th' ? candidates.filter(option => option.start !== plannedStart) : candidates;
     const plannedScore = planScore(usableForecast, plannedStart, plannedStart + duration * 60000, selectedKind, prefs?.sensitivity ?? []);
     const customStart = dayTime(planDay, `${customHour.padStart(2, '0')}:${customMinute.padStart(2, '0')}`);
     const customScore = planScore(usableForecast, customStart, customStart + duration * 60000, selectedKind, prefs?.sensitivity ?? []);
@@ -246,34 +332,41 @@ export default function DesignApp() {
     };
     const notice = (title: string, message: string) => setChoice({ title, message });
     const finishSetup = () => {
-      local.update({ preferences: { ...defaults, ...commuteDraft, city: areaCity(area), area,
+      local.update({ preferences: { ...defaults, ...commuteDraft, city: areaCity(area), ...homePlace,
         activity: demoMode ? activityLabels[selectedActivity] ?? 'Lari' : onboardingActivities[chosenActivities[0]] ?? 'Aktivitas luar ruang',
         sensitivity: demoMode ? ['air', 'heat'] : chosenSensitivity, activities: chosenActivities } });
       navigation.reset({ index: 0, routes: [{ name: ids.home }] });
     };
     const openLocation = () => {
-      setAreaQuery(''); setPendingArea(area); go('locationSettings');
+      setAreaQuery(''); setPendingPlace(homePlace); go('locationSettings');
     };
-    const locate = async () => {
-      if (locating) return;
+    const openAreaPicker = () => {
+      setAreaReturn(id); setPendingPlace(sessionForm ? { area: sessionArea } : planPlace); setAreaQuery('');
+      go(sessionForm ? 'AjkkL' : 'eLIx7');
+    };
+    const locate = async (accept: (place: Place) => void, duringOnboarding = false) => {
+      if (locationRequest.current) return;
+      const request = Symbol();
+      locationRequest.current = request;
       setLocating(true);
+      setError('');
       try {
-        const location = await import('expo-location');
-        const permission = await location.requestForegroundPermissionsAsync();
-        if (!permission.granted) {
-          if (editingLocation) setError('Location access is off. Search for an area instead.');
-          else go('b0dXO');
+        const coordinates = await getDevicePoint();
+        if (locationRequest.current !== request || !navigation.isFocused()) return;
+        if (!coordinates) {
+          if (duringOnboarding) go('b0dXO');
+          else setError('Location access is off. Search for an area instead.');
           return;
         }
-        const { coords } = await location.getCurrentPositionAsync({ accuracy: location.Accuracy.Balanced });
-        const distance = ({ lat, lon }: { lat: number; lon: number }) => Math.hypot(coords.latitude - lat, coords.longitude - lon);
-        const [nearest, point] = Object.entries(referenceAreas).sort((a, b) => distance(a[1]) - distance(b[1]))[0];
-        if (distance(point) > 0.3) { setError('No supported area nearby. Choose an area manually.'); return; }
-        if (editingLocation) setPendingArea(nearest); else setArea(nearest);
+        if (!isPoint(coordinates)) throw new Error('Invalid position');
+        accept({ area: currentLocation, coordinates });
+        setAreaQuery('');
       } catch {
-        setError('Location could not be read. Choose an area manually.');
+        if (locationRequest.current === request && navigation.isFocused()) {
+          setError('Location could not be read. Choose an area manually.');
+        }
       } finally {
-        setLocating(false);
+        if (locationRequest.current === request) cancelLocation();
       }
     };
     const editCommute = (usualTime = false) => {
@@ -289,7 +382,7 @@ export default function DesignApp() {
         if (!start && !end) continue;
         const from = minutes(start), to = minutes(end);
         if (from === null || to === null || from >= to) {
-          setCommuteError('Use HH:MM and enter an end time after the start, or leave both fields empty.');
+          setCommuteError('Choose an end time after the start, or set both times to “Not set”.');
           return;
         }
       }
@@ -322,7 +415,10 @@ export default function DesignApp() {
       try {
         const user = await authenticate(account, password, registering ? name.trim() : undefined);
         local.signIn(user.email, user.name);
-        setArea(local.savedArea(user.email) ?? defaultArea);
+        const saved = local.preferencesFor(user.email);
+        const coordinates = isPoint(saved?.coordinates) ? saved.coordinates : undefined;
+        setHomePlace(coordinates ? { area: currentLocation, coordinates }
+          : saved?.area && Object.hasOwn(referenceAreas, saved.area) ? { area: saved.area } : defaultPlace);
         setForecastOffset(0); setUpcomingOffset(0); setActivePlanId(undefined); setSavedPlan(false);
         setLoggedDay(localDay()); setSavedSessionId(undefined);
         setCommuteDraft(emptyCommute);
@@ -341,6 +437,42 @@ export default function DesignApp() {
         setSigningIn(false);
       }
     };
+    const sendResetLink = async () => {
+      const address = email.trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) { setError('Enter a valid email address.'); return; }
+      if (accountBusy) return;
+      setAccountBusy(true);
+      setError('');
+      try {
+        await requestPasswordReset(address);
+        notice('Check your email', 'If this email has an account, we’ll send a password reset link.');
+      } catch (failure) {
+        setError(failure instanceof ApiError && [404, 503].includes(failure.status)
+          ? 'Password recovery is unavailable right now.'
+          : failure instanceof ApiError ? failure.message : 'Could not request a reset link.');
+      } finally {
+        setAccountBusy(false);
+      }
+    };
+    const saveAccountName = async () => {
+      if (accountBusy) return;
+      const value = name.trim();
+      if (!value || value.length > 100) { setError('Enter a name with 1–100 characters.'); return; }
+      if (demoMode) { local.update({ name: value }); back(); return; }
+      if (!session) return;
+      setAccountBusy(true);
+      setError('');
+      try {
+        const saved = await updateAccountName(session.token, value);
+        local.update({ name: saved });
+        setSession(current => current?.token === session.token ? { ...current, name: saved } : current);
+        if (navigation.isFocused()) back();
+      } catch (failure) {
+        setError(failure instanceof ApiError ? failure.message : 'Could not save your name.');
+      } finally {
+        setAccountBusy(false);
+      }
+    };
     const savePlan = () => {
       if (!demoMode) {
         if (!Number.isFinite(plannedStart) || plannedStart < Date.now()) {
@@ -348,7 +480,7 @@ export default function DesignApp() {
         }
         const updated: PlannedActivity = {
           id: editingPlan?.id ?? `plan-${Date.now()}`, activity: selectedKind,
-          start: plannedStart, end: plannedStart + duration * 60000, city: areaCity(planArea), area: planArea,
+          start: plannedStart, end: plannedStart + duration * 60000, city: areaCity(planArea), ...planPlace,
         };
         local.update(current => ({ plans: [...(current.plans ?? []).filter(plan => plan.id !== updated.id), updated] }));
         setSavedPlan(true); setUpcomingOffset(planOffset); setEditingPlan(undefined);
@@ -356,9 +488,11 @@ export default function DesignApp() {
         return;
       }
       const date = `2026-09-${String(selectedDay).padStart(2, '0')}`;
-      const start = dayTime(date, selectedWindow);
+      const start = dayTime(date, demoWindow);
       if (!Number.isFinite(start)) { setError('Choose a valid time.'); return; }
-      local.update(current => ({ plans: [...(current.plans ?? []), { id: String(Date.now()), activity: activityLabels[selectedActivity] ?? 'Lari', start, end: start + duration * 60000, city: area.includes('Bandung') ? 'Bandung' : 'Jakarta' }] }));
+      local.update(current => ({ plans: [...(current.plans ?? []), { id: String(Date.now()), activity: activityLabels[selectedActivity] ?? 'Lari',
+        start, end: start + duration * 60000, city: areaCity(planArea), ...planPlace }] }));
+      setSelectedWindow(demoWindow);
       setSavedPlan(true); go(ids.upcoming);
     };
     const saveSession = () => {
@@ -366,7 +500,7 @@ export default function DesignApp() {
       const invalid = sessionError(start, end, local.profile?.sessions ?? []);
       if (invalid) { setError(invalid); return; }
       const sessionId = String(Date.now());
-      const recordedArea = demoMode ? area : sessionArea;
+      const recordedArea = sessionArea;
       local.update(current => ({ sessions: [...current.sessions, {
         id: sessionId, activity: activityLabels[selectedActivity] ?? 'Aktivitas luar ruang', city: areaCity(recordedArea),
         area: recordedArea, planId: loggingPlan?.id, start, end, exposure: null,
@@ -387,7 +521,8 @@ export default function DesignApp() {
       go(ids.savedCheckin);
     };
     const startPlan = (plan?: PlannedActivity) => {
-      setEditingPlan(plan); setPlanArea(plan?.area ?? area);
+      setEditingPlan(plan);
+      setPlanPlace(plan?.area ? { area: plan.area, coordinates: isPoint(plan.coordinates) ? plan.coordinates : undefined } : homePlace);
       setPlanOffset(plan ? Math.round((Date.parse(localDay(plan.start)) - Date.parse(today)) / dayMs)
         : id === ids.home ? forecastOffset : upcomingOffset);
       setSelectedWindow(plan ? localClock(plan.start) : '');
@@ -414,6 +549,7 @@ export default function DesignApp() {
       go(editing ? 'N7AAx' : ids.checkin);
     };
     const openCalendar = (target: string, day: string) => {
+      Keyboard.dismiss();
       setCalendarReturn(target); setCalendarMonth(`${day.slice(0, 7)}-01`); go('g1lxA');
     };
     const openLink = (url: string) => {
@@ -446,68 +582,139 @@ export default function DesignApp() {
       if (publicFacilities && last === 'Body') return { hidden: true };
       const forecastValue = bindForecast?.(node, ancestors);
       if (forecastValue) return forecastValue;
-      if (!demoMode && signedIn) {
-        const mapPicker = ['eLIx7', 'AjkkL', 'hXlRH'].includes(id);
-        const locationForm = [ids.location, 'b0dXO'].includes(id) || editingLocation;
-        const pickingArea = mapPicker || editingLocation;
-        if (locationForm || mapPicker) {
-          const matches = Object.keys(referenceAreas).filter(item => item.toLowerCase().includes(areaQuery.trim().toLowerCase()));
-          const value = pickingArea ? pendingArea : area;
-          const selectArea = (chosen: string) => { if (pickingArea) setPendingArea(chosen); else setArea(chosen); setAreaQuery(''); setError(''); };
-          const list = () => matches.length ? matches.map(item => <NativeNode key={item}
-            node={recordNode(referenceRow, `area-row:${item}`)} ancestors={[...ancestors, node]} />)
-            : <Text style={textStyle}>No matching areas.</Text>;
-          if (n === 'Search Value') return { input: {
-            value: areaQuery, placeholder: 'Search a city or district', accessibilityLabel: 'Search a city or district',
-            autoCorrect: false, onChangeText: setAreaQuery, onSubmitEditing: () => { if (matches.length === 1) selectArea(matches[0]); },
-          } };
-          if (locationForm && n === 'Recent locations') return { children: list() };
-          if (mapPicker && n === 'Header controls') return { children: <>
-            {node.children?.filter(child => !child.name?.startsWith('Results matching')).map(child =>
-              <NativeNode key={child.id} node={child} ancestors={[...ancestors, node]} />)}
-            {areaQuery.trim() ? <View style={{ backgroundColor: '#1C1C1E', width: '100%', borderRadius: 12, paddingHorizontal: 12 }}>
-              <ScrollView style={{ maxHeight: 176 }} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
-                {list()}
-              </ScrollView>
-            </View> : null}
-          </> };
-          const rowArea = [node, ...ancestors].find(item => item.name?.startsWith('area-row:'))?.name?.slice(9);
-          if (rowArea) {
-            const [city, district] = rowArea.split(', ');
-            if (n.startsWith('area-row:')) return { ...press(() => selectArea(rowArea), rowArea), selected: rowArea === value };
-            if (n.startsWith('City ')) return { content: city };
-            if (n.startsWith('Area ')) return { content: district };
-          }
-          if (n === 'GPS Option') return id === 'b0dXO' ? press(() => {
-            if (Platform.OS !== 'web') void Linking.openSettings();
-          }, 'Open device settings') : press(() => void locate(), 'Use my current location');
-          if (n === 'GPS Sub' && id !== 'b0dXO') return { content: locating ? 'Finding your nearest supported area…' : value };
-          if (locationForm && n === 'Button Continue') return press(() => {
-            setAreaQuery('');
-            if (editingLocation) {
-              setArea(pendingArea);
-              local.update(current => ({ preferences: { ...(current.preferences ?? defaults), area: pendingArea, city: areaCity(pendingArea) } }));
-              back();
-            } else go(ids.sensitivity);
-          }, editingLocation ? 'Save location' : 'Continue');
-          if (id === 'b0dXO' && n === 'Area sentuh Skip') return press(() => go(ids.sensitivity), 'Skip');
-          if (editingLocation && n === 'Step Label') return { content: 'LOCATION SETTINGS' };
-          if (editingLocation && n === 'Progress') return { hidden: true };
-          if (editingLocation && n === 'Area sentuh Skip') return press(back, 'Cancel');
-          if (editingLocation && n === 'Skip') return { content: 'Cancel' };
-          if (editingLocation && n === 'Button Label' && content === 'Continue') return { content: 'Save location' };
-          if (mapPicker && n === 'Confirm area and return') return press(() => {
-            if (['Iclfq', 'Lesqj', 'pWky7'].includes(areaReturn)) setSessionArea(pendingArea);
-            else { setPlanArea(pendingArea); setSelectedWindow(''); }
-            setAreaQuery(''); back();
-          }, 'Use this area');
-          if (mapPicker && n === 'Map instructions') return { content: 'Search for a supported district. Map is an area reference.' };
-          if (mapPicker && n === 'Center on selected area') return press(() => choose('Area', Object.keys(referenceAreas), selectArea), 'Choose a district');
-          if (mapPicker && value !== defaultArea && ['Approximate selected district', 'Selected area center'].includes(n)) return { hidden: true };
-          if (mapPicker && node.type === 'text' && last === 'Selected district and city' && (n === 'District' || n === 'City')) {
-            return { content: n === 'City' ? value.split(', ').at(-1) : value.split(', ')[0] };
-          }
+      if (id === 'g1lxA') {
+        const first = new Date(calendarMonth);
+        const month = first.getUTCMonth();
+        if (n === 'Current month') return { content: monthLabel.format(first) };
+        if (n === 'Previous month' || n === 'Next month') {
+          const disabled = n === 'Next month' && calendarMonth.slice(0, 7) >= today.slice(0, 7);
+          return { ...press(() => {
+            first.setUTCMonth(month + (n === 'Previous month' ? -1 : 1));
+            setCalendarMonth(first.toISOString().slice(0, 10));
+          }, n), disabled, style: disabled ? { opacity: 0.4 } : undefined };
         }
+        if (n === 'Logged · Monthly calendar') {
+          const offset = (first.getUTCDay() + 6) % 7;
+          const count = new Date(Date.UTC(first.getUTCFullYear(), month + 1, 0)).getUTCDate();
+          return { children: <>
+            {node.children?.filter(child => !/^Week \d/.test(child.name ?? '')).map(child =>
+              <NativeNode key={child.id} node={child} ancestors={[...ancestors, node]} />)}
+            {Array.from({ length: Math.ceil((offset + count) / 7) }, (_, week) => <NativeNode key={week}
+              node={{ ...calendarWeek, height: dateRowHeight, id: `calendar-week-${week}`, name: 'Calendar week',
+                children: Array.from({ length: 7 }, (_, cell) => {
+                  const number = week * 7 + cell - offset + 1;
+                  const iso = `${calendarMonth.slice(0, 7)}-${String(number).padStart(2, '0')}`;
+                  const base = { ...calendarCell, height: dateRowHeight };
+                  return number < 1 || number > count
+                    ? { ...base, id: `blank-${cell}`, name: 'Empty day', children: [] }
+                    : recordNode(base, `calendar-day:${iso}`);
+                }) }} ancestors={[...ancestors, node]} />)}
+          </> };
+        }
+        const iso = [node, ...ancestors].find(item => item.name?.startsWith('calendar-day:'))?.name?.slice(13);
+        if (iso) {
+          const filtering = loggedScreens.has(calendarReturn);
+          const selected = iso === (filtering ? loggedDay : logDate);
+          if (n.startsWith('calendar-day:')) return { ...press(() => {
+            if (filtering) setLoggedDay(iso); else setLogDate(iso);
+            back();
+          }, dateLabel(iso)), selected, disabled: iso > today, style: iso > today ? { opacity: 0.4 } : undefined };
+          if (n === 'Day number') return { content: String(Number(iso.slice(-2))),
+            style: selected ? { color: '#000000', fontFamily: 'SFProText700' } : undefined };
+          if (n === 'Date label wrapper') return { style: { maxWidth: '100%', ...(selected && { backgroundColor: '#F5F5F7' }) } };
+        }
+        if (n === 'Sessions' && !demoMode) return { hidden: true };
+      }
+      if (loggedScreens.has(id)) {
+        if (n === 'Journal Date') return { content: monthLabel.format(Date.parse(loggedDay)) };
+        if (n === 'Sessions Title') return { content: dateLabel(loggedDay) };
+        if (n === 'Logged · Date filter') return press(() => openCalendar(id, loggedDay), 'Choose logged date');
+        if (demoMode && n === 'Sessions' && loggedDay !== fixtureDate) {
+          return { children: <>
+            {node.children?.filter(item => item.name === 'Logged · Date filter').map(item =>
+              <NativeNode key={item.id} node={item} ancestors={[...ancestors, node]} />)}
+            <Text style={textStyle}>No sessions logged for this date.</Text>
+          </> };
+        }
+      }
+      if (sessionForm && n === 'Field Date') return press(() => openCalendar(id, logDate), 'Session date');
+      if (mapPicker || (!demoMode && signedIn && locationForm)) {
+        const pending = mapPicker || editingLocation;
+        const matches = Object.keys(referenceAreas).filter(item => item.toLowerCase().includes(areaQuery.trim().toLowerCase()));
+        const place = pending ? pendingPlace : homePlace;
+        const value = place.area;
+        const acceptPlace = pending ? setPendingPlace : setHomePlace;
+        const selectArea = (chosen: string) => { cancelLocation(); acceptPlace({ area: chosen }); setAreaQuery(''); setError(''); };
+        const list = () => matches.length ? matches.map(item => <NativeNode key={item}
+          node={recordNode(referenceRow, `area-row:${item}`)} ancestors={[...ancestors, node]} />)
+          : <Text style={textStyle}>No matching areas.</Text>;
+        if (n === 'Search Value') return { input: {
+          value: areaQuery, placeholder: 'Search a city or district', accessibilityLabel: 'Search a city or district',
+          autoCorrect: false, onChangeText: setAreaQuery, onSubmitEditing: () => { if (matches.length === 1) selectArea(matches[0]); },
+        } };
+        if (locationForm && n === 'Recent locations') return { children: list() };
+        if (mapPicker && n === 'Header controls') return { children: <>
+          {node.children?.filter(child => !child.name?.startsWith('Results matching')).map(child =>
+            <NativeNode key={child.id} node={child} ancestors={[...ancestors, node]} />)}
+          {areaQuery.trim() ? <View style={{ backgroundColor: '#1C1C1E', width: '100%', borderRadius: 12, paddingHorizontal: 12 }}>
+            <ScrollView style={{ maxHeight: 176 }} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
+              {list()}
+            </ScrollView>
+          </View> : null}
+        </> };
+        const rowArea = [node, ...ancestors].find(item => item.name?.startsWith('area-row:'))?.name?.slice(9);
+        if (rowArea) {
+          const [city, district] = rowArea.split(', ');
+          if (n.startsWith('area-row:')) return { ...press(() => selectArea(rowArea), rowArea), selected: rowArea === value };
+          if (n.startsWith('City ')) return { content: city };
+          if (n.startsWith('Area ')) return { content: district };
+        }
+        if (n === 'GPS Option') return id === 'b0dXO' ? press(() => {
+          if (Platform.OS !== 'web') void Linking.openSettings();
+          else notice('Location permissions', 'Allow location in the browser settings for this page, or search for an area below.');
+        }, 'Open device settings') : press(() => void locate(acceptPlace, !editingLocation), 'Use my current location');
+        if (n === 'GPS Sub' && id !== 'b0dXO') return { content: locating ? 'Finding your location…'
+          : place.coordinates ? formatPoint(place.coordinates) : value };
+        if (locationForm && n === 'Location Sub' && id !== 'b0dXO') {
+          return { content: 'GPS is optional. Your selected location is saved on this device and used to get forecasts.' };
+        }
+        if (locationForm && n === 'Button Continue') return press(() => {
+          cancelLocation();
+          setAreaQuery('');
+          if (editingLocation) {
+            setHomePlace(pendingPlace);
+            local.update(current => ({ preferences: { ...(current.preferences ?? defaults), area: pendingPlace.area,
+              city: areaCity(pendingPlace.area), coordinates: pendingPlace.coordinates } }));
+            back();
+          } else go(ids.sensitivity);
+        }, editingLocation ? 'Save location' : 'Continue');
+        if (id === 'b0dXO' && n === 'Area sentuh Skip') return press(() => go(ids.sensitivity), 'Skip');
+        if (editingLocation && n === 'Step Label') return { content: 'LOCATION SETTINGS' };
+        if (editingLocation && n === 'Progress') return { hidden: true };
+        if (editingLocation && n === 'Area sentuh Skip') return press(back, 'Cancel');
+        if (editingLocation && n === 'Skip') return { content: 'Cancel' };
+        if (editingLocation && n === 'Button Label' && content === 'Continue') return { content: 'Save location' };
+        if (mapPicker && n === 'Confirm area and return') return press(() => {
+          cancelLocation();
+          if ([ids.log, 'Lesqj', 'pWky7'].includes(areaReturn)) setSessionArea(pendingPlace.area);
+          else {
+            setPlanPlace(pendingPlace);
+            if (!demoMode) setSelectedWindow('');
+          }
+          setAreaQuery(''); back();
+        }, 'Use this area');
+        if (mapPicker && n === 'Map instructions') return { content: locating ? 'Finding your location…'
+          : 'Drag to explore the reference map. Use search or GPS to choose an area.' };
+        if (mapPicker && n === 'Center on selected area') return press(() => void locate(setPendingPlace), 'Use my current location');
+        if (mapPicker && value !== defaultArea && ['Approximate selected district', 'Selected area center', 'Current district highlight', 'Current district center'].includes(n)) return { hidden: true };
+        if (mapPicker && node.type === 'text' && last === 'Selected district and city' && (n === 'District' || n === 'City')) {
+          return { content: n === 'City' ? (place.coordinates ? formatPoint(place.coordinates) : value.split(', ').at(-1)) : value.split(', ')[0] };
+        }
+      }
+      if ((n.startsWith('Planned area ·') || n === 'Change area button') && node.type === 'frame') return press(openAreaPicker, 'Change area');
+      if (n === 'Planned area value') return { content: planArea };
+      if (sessionForm && n === 'Area Value') return { content: sessionArea };
+      if (!demoMode && signedIn) {
         if (id === ids.summary && n === 'Summary Value') {
           if (last === 'Summary Location') return { content: area };
           if (last === 'Summary Sensitivities') return { content: Object.keys(sensitivityChoices).filter(label => checked[`Option ${label}`]).join(', ') || 'Not set' };
@@ -548,7 +755,7 @@ export default function DesignApp() {
           }
           if (editingActivities && n === 'Progress') return { hidden: true };
           if (editingActivities && n === 'Step Label') return { content: 'ACTIVITY SETTINGS' };
-          if (editingActivities && n === 'Button Skip') return press(back, 'Cancel');
+          if (editingActivities && n === 'Button Skip') return { ...press(back, 'Cancel'), style: cancelWidth };
           if (editingActivities && n === 'Skip') return { content: 'Cancel' };
           if (editingActivities && n === 'Button Continue') return press(() => {
             local.update(current => ({ preferences: { ...(current.preferences ?? defaults),
@@ -582,11 +789,6 @@ export default function DesignApp() {
             selected, style: { backgroundColor: selected ? '#F5F5F7' : '#38383A', justifyContent: selected ? 'flex-end' : 'flex-start' } };
         }
         if (n === 'Row Active location' || n === 'Location Row') return press(openLocation, 'Choose forecast area');
-        if ((n.startsWith('Planned area ·') || n === 'Change area button') && node.type === 'frame') return press(() => {
-          setAreaReturn(id); setPendingArea(sessionForm ? sessionArea : planArea); setAreaQuery('');
-          go(sessionForm ? 'AjkkL' : 'eLIx7');
-        }, 'Change area');
-        if (n === 'Planned area value') return { content: planArea };
         const isPlanDate = [node, ...ancestors].some(item => /^Select \w+ \d+ September 2026$/.test(item.name ?? ''));
         if (isPlanDate && bindPlanDate) return bindPlanDate(node, ancestors);
         if (isPlanDate && upcomingScreens.has(id)) return forecastBinding(id, { loading: false }, upcomingOffset,
@@ -605,7 +807,7 @@ export default function DesignApp() {
         if (n === 'Add session') return press(() => startLog(), 'Log');
         if (n === 'Upcoming tab') return press(() => { setSavedPlan(false); go(ids.upcoming); }, 'Upcoming');
         if (n === 'Weekly routine') return press(() => {
-          setPlanArea(area); setSelectedActivity(activityNames[prefs?.activity ?? 'Aktivitas luar ruang']); setDuration(30);
+          setPlanPlace(homePlace); setSelectedActivity(activityNames[prefs?.activity ?? 'Aktivitas luar ruang']); setDuration(30);
           setRoutineStart('07:00'); navigation.replace('x8QGQZ');
         }, 'Weekly routine');
         if (id === 'x8QGQZ' && n === 'Choose start time') return {};
@@ -620,7 +822,7 @@ export default function DesignApp() {
           if (minutes(routineStart) === null) { setError('Enter a valid start time in HH:MM.'); return; }
           const createdAt = Date.now();
           local.update(current => ({ routines: [...(current.routines ?? []), {
-            id: `routine-${createdAt}`, activity: selectedKind, area: planArea, city: areaCity(planArea),
+            id: `routine-${createdAt}`, activity: selectedKind, city: areaCity(planArea), ...planPlace,
             days, time: routineStart, duration, createdAt,
           }] }));
           const next = Array.from({ length: 8 }, (_, i) => localDay(createdAt + i * dayMs))
@@ -667,13 +869,17 @@ export default function DesignApp() {
           const schedule = ancestors.find(item => item.name === 'Alternative windows schedule');
           if (schedule) {
             const entry = schedule.children?.find(item => item === node || ancestors.includes(item));
-            let option = entry && candidates[schedule.children!.indexOf(entry)];
-            if (entry?.name === 'Best Window Card' && id === 'oV8Th' && Number.isFinite(plannedStart)) {
-              option = { start: plannedStart, end: plannedStart + duration * 60000, score: plannedScore! };
-            }
+            const custom = id === 'oV8Th' && entry?.name === 'Best Window Card';
+            const slot = entry && schedule.children!.filter(item => id !== 'oV8Th' || item.name !== 'Best Window Card').indexOf(entry);
+            const option = custom && Number.isFinite(plannedStart)
+              ? { start: plannedStart, end: plannedStart + duration * 60000, score: plannedScore }
+              : slot === undefined ? undefined : alternatives[slot];
             if (entry === node) {
               if (!option) return { hidden: true };
-              return { onPress: () => setSelectedWindow(localClock(option!.start)), selected: option.start === plannedStart,
+              return { onPress: () => {
+                setSelectedWindow(localClock(option.start));
+                if (id === 'oV8Th' && !custom) navigation.replace(ids.plan);
+              }, selected: option.start === plannedStart,
                 label: `Choose ${clockRange(option.start, option.end)}`, style: { borderColor: option.start === plannedStart ? '#DADAE0' : '#38383A' } };
             }
             if (option && node.type === 'text') {
@@ -690,16 +896,15 @@ export default function DesignApp() {
           if (n === 'Calculated session time') return { content: Number.isFinite(customStart) ? clockRange(customStart, customStart + duration * 60000) : 'Enter a valid time' };
           const checkingTime = ancestors.some(item => item.name === 'Full session forecast score');
           const showingScore = checkingTime || /Selected window score|Selected custom score|\/Factors\//.test(combined);
-          const score = checkingTime ? customScore : plannedScore;
+          const score = checkingTime || id === 'LFKZH' ? customScore : plannedScore;
           if (showingScore && node.type === 'text') {
             const factor = /Air quality suitability/.test(trail) ? 'air' : /Heat index suitability/.test(trail) ? 'heat'
               : /UV index suitability/.test(trail) ? 'uv' : /Rain suitability/.test(trail) ? 'rain' : undefined;
-            const reading = (id === 'LFKZH' ? customScore : score)?.readings.find(item => item.name === factor);
+            const reading = score?.readings.find(item => item.name === factor);
             if (factor && n === 'Score value') return { content: reading ? String([100, 70, 40, 10][reading.level]) : '—' };
             if (factor && n === 'Activity weight') return { content: reading ? `×${reading.weight} weight` : 'No data' };
             if (factor && n === 'Forecast score category') return { content: reading ? ['Good', 'Moderate', 'Caution', 'High caution'][reading.level] : 'No data' };
-            if (n === 'Overall score value') return { content: (id === 'LFKZH' ? customScore : score)?.score != null
-              ? `${(id === 'LFKZH' ? customScore : score)!.score}/100` : '—' };
+            if (n === 'Overall score value') return { content: score ? `${score.score}/100` : '—' };
             if (/Score value|Suitability rating|Forecast score value/i.test(n)) return { content: score ? `${score.score}/100` : '—' };
             if (/Forecast score category|Window status/i.test(n)) return { content: score ? ['Good', 'Moderate', 'Caution', 'High caution'][score.level] : 'No score' };
           }
@@ -709,15 +914,13 @@ export default function DesignApp() {
           }, 'Check another time');
           if (/^Use this time/.test(n)) return press(() => {
             if (!Number.isFinite(customStart) || customStart < Date.now()) { setError('Enter a valid future time.'); return; }
-            setSelectedWindow(localClock(customStart)); navigation.replace('oV8Th');
+            setError('');
+            setSelectedWindow(localClock(customStart)); navigation.popTo('oV8Th');
           }, 'Use this time');
           if ((id === 'xXRNA' || id === 'T7Ejq') && n === 'Custom score · opens 14f') return press(() => go('LFKZH'), 'Score factors');
           if ((id === 'xXRNA' || id === 'T7Ejq') && n === 'Confirmation label') return { content: customScore ? 'Use this time' : 'Use time without a score' };
         }
         if (loggedScreens.has(id)) {
-          if (n === 'Journal Date') return { content: monthLabel.format(Date.parse(loggedDay)) };
-          if (n === 'Sessions Title') return { content: dateLabel(loggedDay) };
-          if (n === 'Logged · Date filter') return press(() => openCalendar(ids.logged, loggedDay), 'Choose logged date');
           if (n === 'Sessions' && id !== 'g1lxA') {
             const header = node.children?.find(item => item.name === 'Logged · Date filter');
             return { children: <>
@@ -730,41 +933,6 @@ export default function DesignApp() {
             setInsightsActivity(dailySessions[0]?.activity ?? prefs?.activity ?? 'Lari'); go(ids.insights);
           }, 'Activity insights');
         }
-        if (id === 'g1lxA') {
-          const first = new Date(calendarMonth);
-          const month = first.getUTCMonth();
-          if (n === 'Current month') return { content: monthLabel.format(first) };
-          if (n === 'Previous month' || n === 'Next month') return press(() => {
-            first.setUTCMonth(month + (n === 'Previous month' ? -1 : 1));
-            setCalendarMonth(first.toISOString().slice(0, 10));
-          }, n);
-          if (n === 'Logged · Monthly calendar') {
-            const offset = (first.getUTCDay() + 6) % 7;
-            const count = new Date(Date.UTC(first.getUTCFullYear(), month + 1, 0)).getUTCDate();
-            return { children: <>
-              {node.children?.filter(child => !/^Week \d/.test(child.name ?? '')).map(child =>
-                <NativeNode key={child.id} node={child} ancestors={[...ancestors, node]} />)}
-              {Array.from({ length: Math.ceil((offset + count) / 7) }, (_, week) => <NativeNode key={week}
-                node={{ ...calendarWeek, id: `calendar-week-${week}`, name: 'Calendar week', children: Array.from({ length: 7 }, (_, cell) => {
-                  const number = week * 7 + cell - offset + 1;
-                  const iso = `${calendarMonth.slice(0, 7)}-${String(number).padStart(2, '0')}`;
-                  return number < 1 || number > count
-                    ? { ...calendarCell, id: `blank-${cell}`, name: 'Empty day', children: [] }
-                    : recordNode(calendarCell, `calendar-day:${iso}`);
-                }) }} ancestors={[...ancestors, node]} />)}
-            </> };
-          }
-          const iso = [node, ...ancestors].find(item => item.name?.startsWith('calendar-day:'))?.name?.slice(13);
-          if (iso) {
-            const filtering = calendarReturn === ids.logged;
-            if (n.startsWith('calendar-day:')) return iso > today ? { style: { opacity: 0.4 }, label: dateLabel(iso) } : press(() => {
-              if (filtering) setLoggedDay(iso); else setLogDate(iso);
-              back();
-            }, dateLabel(iso));
-            if (node.type === 'text') return { content: String(Number(iso.slice(-2))) };
-            if (n === 'Date label wrapper' && iso === (filtering ? loggedDay : logDate)) return { style: { borderWidth: 1, borderColor: '#F5F5F7' } };
-          }
-        }
         const sessionName = [node, ...ancestors].find(item => item.name?.startsWith('session-row:'))?.name;
         const rowSession = sessionName ? local.profile?.sessions.find(item => item.id === sessionName.slice(12)) : undefined;
         if (rowSession) {
@@ -774,12 +942,9 @@ export default function DesignApp() {
           if (n === 'Session Dur') return { content: `${(rowSession.end - rowSession.start) / 60000} min` };
         }
         if (sessionForm) {
-          if (n === 'Field Date') return press(() => openCalendar(id, logDate), 'Session date');
           if (n === 'Original planned time' && loggingPlan) return { content: `Planned time: ${clockRange(loggingPlan.start, loggingPlan.end)}` };
-          if (n === 'Area Value') return { content: sessionArea };
           if (n === 'Kebayoran Baru · map preview' && sessionArea !== defaultArea) return { hidden: true };
         }
-        if (id === 'g1lxA' && n === 'Sessions') return { hidden: true };
         if (id === 'A5bjv2') {
           if (n === 'Nav Title') return { content: `${activityNames[insightsActivity]} sessions` };
           if (n === 'Card title') return { content: `${recentSessions.length} sessions` };
@@ -832,42 +997,53 @@ export default function DesignApp() {
           if (n === 'Session area') return { content: selectedSession.area ?? selectedSession.city };
           if (n === 'Saved comfort response' || n === 'Saved comfort rating') return { content: ratingName(selectedSession.checkIn?.rating) };
         }
-        if (sessionScreens.has(id) && n === 'Conditions during this session' && id !== 'ZJv5Q') {
-          return { children: <Text style={textStyle}>Conditions unavailable for this time and area.</Text> };
+        if (sessionScreens.has(id) && n === 'Conditions during this session') {
+          const heading = node.children?.find(child => child.name === 'Session conditions heading');
+          return { children: <>
+            {heading && <NativeNode node={heading} ancestors={[...ancestors, node]} />}
+            {selectedSession && session ? <SessionHistory key={selectedSession.id} token={session.token} session={selectedSession} />
+              : <Text style={textStyle}>Conditions unavailable for this time and area.</Text>}
+          </> };
         }
         if (n.startsWith('Add check-in') && node.type === 'frame') return press(() => openCheckIn(), 'Add check-in');
         if (n === 'Edit check-in' && node.type === 'frame') return press(() => openCheckIn(true), 'Edit check-in');
         if (n === 'Skip check-in') return press(back, 'Skip check-in');
       }
-      if (!demoMode && (id === ids.commute || editingCommute)) {
+      if (id === ids.commute || editingCommute) {
         if (editingUsualTime) {
           if (n === 'Commute Title') return { content: 'Usual time outside' };
           if (n === 'Step Label') return { content: 'ACTIVITY SETTINGS' };
           if (n === 'Button Continue') return press(saveCommute, 'Save usual time');
           if (node.id === 'zKzOX') return { content: 'Save usual time' };
           if (/Evening/i.test(n) && node.type === 'frame') return { hidden: true };
-          if (n === 'Commute Sub' || n === 'Note Text' && !commuteError) return { content: 'Enter your usual outdoor time in WIB (24-hour format), or leave it empty.' };
+          if (n === 'Commute Sub' || n === 'Note Text' && !commuteError) return { content: 'Choose your usual outdoor time in WIB, or leave both times unset.' };
         }
-        const field = commuteFields[node.id as keyof typeof commuteFields];
-        if (field) return { input: {
-          value: commuteDraft[field[0]], placeholder: 'HH:MM', accessibilityLabel: field[1], maxLength: 5,
-          autoCorrect: false, onChangeText: value => { setCommuteError(''); setCommuteDraft(draft => ({ ...draft, [field[0]]: value })); },
-        }, style: { width: 60 } };
-        if (n === 'Commute Sub') return { content: 'Enter a start and end time in WIB (24-hour format). Both windows are optional.' };
+        const field = commuteFields.find(([controlId, valueId]) => node.id === controlId || node.id === valueId);
+        if (field) {
+          const [, valueId, key, name] = field;
+          const time = commuteDraft[key];
+          const label = editingUsualTime ? name.replace('Morning ', '') + ' time' : name;
+          if (node.id === valueId) return { content: commuteOptionLabel(time), style: time ? undefined : { fontSize: 15 } };
+          const change = (value: string) => { setCommuteError(''); setCommuteDraft(draft => ({ ...draft, [key]: value })); };
+          if (Platform.OS === 'ios') return press(() => choose(label, commuteOptions(time).map(commuteOptionLabel),
+            value => change(value === 'Not set' ? '' : value)), `${label}, ${commuteOptionLabel(time)}`);
+          return { overlay: <CommuteDropdown label={label} time={time} onChange={change} /> };
+        }
+        if (n === 'Commute Sub') return { content: 'Choose a start and end time in WIB. Both windows are optional.' };
         if (n === 'Note Text' && commuteError) return { content: commuteError, style: { color: '#FF6482' } };
         if (n === 'Button Continue') return press(saveCommute, editingCommute ? 'Save commute windows' : 'Continue');
-        if (n === 'Button Skip') return press(() => {
+        if (n === 'Button Skip') return { ...press(() => {
           setCommuteError('');
           if (editingCommute) back();
           else { setCommuteDraft(emptyCommute); go(ids.summary); }
-        }, editingCommute ? 'Cancel' : 'Skip');
+        }, editingCommute ? 'Cancel' : 'Skip'), style: editingCommute ? cancelWidth : undefined };
         if (editingCommute && n === 'Progress') return { hidden: true };
         if (editingCommute && n === 'Step Label') return { content: 'COMMUTE SETTINGS' };
         if (editingCommute && node.id === 'QEQ46') return { content: 'Cancel' };
         if (editingCommute && node.id === 'zKzOX') return { content: 'Save commute windows' };
       }
-      if (!demoMode && id === ids.summary && n === 'Morning time range') return { content: commuteRange(commuteDraft.departStart, commuteDraft.departEnd) ?? 'Not set' };
-      if (!demoMode && id === ids.summary && n === 'Evening time range') return { content: commuteRange(commuteDraft.returnStart, commuteDraft.returnEnd) ?? 'Not set' };
+      if (id === ids.summary && n === 'Morning time range') return { content: commuteRange(commuteDraft.departStart, commuteDraft.departEnd) ?? 'Not set' };
+      if (id === ids.summary && n === 'Evening time range') return { content: commuteRange(commuteDraft.returnStart, commuteDraft.returnEnd) ?? 'Not set' };
       if (!demoMode && id === 'A1zm7I') {
         if (n === 'Rain and commute information') return press(() => notice('Rain & commute', 'Hourly forecast in WIB. Commute suggestions compare complete forecast hours in your saved windows. Traffic and road safety are not included.'), 'About rain and commute');
         if (node.id === 'NEJLO') return press(() => editCommute(), 'Edit commute windows');
@@ -904,10 +1080,9 @@ export default function DesignApp() {
       if (n === 'Login Alt') return press(() => { if (!signingIn) go(ids.register); });
       if (n === 'Register Alt' || n === 'Forgot Alt') return press(() => { if (!signingIn) go(ids.login); });
       if (n.startsWith('Forgot password')) return press(() => { if (!signingIn) go(ids.reset); });
-      if (id === ids.reset && n === 'Forgot Body' && !demoMode) return { content: 'Password reset by email is not available in this release.' };
       if (n === 'Button Send reset link') return demoMode
         ? press(() => notice('Password recovery', 'Email recovery is not available for this local demo.'))
-        : { style: { opacity: 0.45 } };
+        : press(() => void sendResetLink(), 'Send reset link');
 
       if (n === 'Button Continue' || n === 'Button Skip' || n === 'Area sentuh Skip') return press(() => go(onboarding[Math.min(onboarding.indexOf(id) + 1, onboarding.length - 1)]));
       if (n === 'Button Explore my daily outlook') return press(finishSetup);
@@ -928,10 +1103,7 @@ export default function DesignApp() {
         const isSelected = checked[chip.name!] ?? initial;
         return { style: { backgroundColor: isSelected ? '#F5F5F7' : 'transparent' }, children: isSelected ? <LucideCheck /> : null };
       }
-      if (n === 'GPS Option' || n === 'Confirm area and return') return press(() => {
-        if (n === 'Confirm area and return') go(areaReturn);
-        else choose('Location', ['Kebayoran Baru, Jakarta Selatan', 'Bandung, Coblong', 'Jakarta Pusat, Gambir'], setArea);
-      });
+      if (n === 'GPS Option') return press(() => choose('Location', ['Kebayoran Baru, Jakarta Selatan', 'Bandung, Coblong', 'Jakarta Pusat, Gambir'], setArea));
       if (n === 'Back without changing area') return press(back);
       if (/Use (my current|this) location|Use this area/i.test(nodeText(node)) && node.type === 'frame' && node.children?.length === 1) return press(() => {
         if (/Use this area/i.test(nodeText(node))) go(areaReturn);
@@ -952,7 +1124,11 @@ export default function DesignApp() {
         : press(() => choose('Forecast area', Object.keys(referenceAreas), setArea), 'Choose forecast area');
       const indicatorRoutes: Record<string, string> = { 'Air quality summary': 'pyuCR', 'Heat index summary': 'txTun', 'UV index summary': 'ZEGgm', 'Rain summary': 'QSXzl' };
       if (indicatorRoutes[n]) return press(() => go(indicatorRoutes[n]));
-      if (/^Plan activity (·|action)|^Add session$/.test(n)) return press(() => go(n === 'Add session' ? ids.log : n === 'Plan activity action' ? 'eps0R' : ids.plan));
+      if (/^Plan activity (·|action)|^Add session$/.test(n)) return press(() => {
+        if (n === 'Add session') { setSessionArea(area); go(ids.log); }
+        else if (n === 'Plan activity action') go('eps0R');
+        else { setPlanPlace(homePlace); setSelectedWindow(''); go(ids.plan); }
+      });
       if (/^Open (Running|newly saved|Cycling) plan/.test(n)) return press(() => go('zFkNe'));
       if (n.startsWith('Edit the selected plan')) return press(() => go(ids.plan));
       if (n.startsWith('Log the selected plan')) return press(() => go('Lesqj'));
@@ -988,7 +1164,20 @@ export default function DesignApp() {
       if (n === 'Selected duration' || (n === 'Selected value' && /Duration/.test(trail))) return { content: `${duration} min` };
       if (n === 'Choose start time') return press(() => choose('Start time', ['06:00', '06:30', '07:00', '07:30', '08:00', '17:00'], setRoutineStart));
       if (n === 'Selected value' && /Start time/.test(trail)) return { content: routineStart };
-      if (/Planned area( ·| field)|Change area/.test(n) && node.type === 'frame') return press(() => { setAreaReturn(id); go(id === ids.log || id === 'Lesqj' ? 'AjkkL' : 'eLIx7'); });
+      if (/Planned area field|Change area/.test(n) && node.type === 'frame') return press(openAreaPicker, 'Change area');
+      if (demoMode && id === 'oV8Th') {
+        if (node.id === 'UV0av' || node.id === 'xI0Ix') {
+          const time = node.id === 'UV0av' ? '10:30' : '16:30';
+          if (demoWindow === time) return { hidden: true };
+          return press(() => { setSelectedWindow(time); go(ids.plan); });
+        }
+        if (n === 'Selected custom score · opens 14f') return { hidden: true };
+        if (n === 'Best Window Card') return {};
+        if (n === 'Start time' && content === '14:15') return { content: demoWindow };
+        if (n === 'End time' && content === '14:45') return { content: localClock(dayTime(fixtureDate, demoWindow) + duration * 60000) };
+        if (n === 'BT Reason') return { content: 'Custom time · Unscored' };
+        if (n === 'Forecast score value') return { content: '—' };
+      }
       if (n === 'Best Window Card') return press(() => { setSelectedWindow('10:30'); go(ids.plan); });
       if (n === 'Alt Window 1' || n === 'Alternative window 1' || n.startsWith('11:00–11:30')) return press(() => { setSelectedWindow('11:00'); go('T0XY8'); });
       if (n === 'Alt Window 2' || n === 'Alternative window 2' || n === 'Window 16:30–17:00') return press(() => setSelectedWindow('16:30'));
@@ -1001,24 +1190,20 @@ export default function DesignApp() {
       if (n === 'Minutes value') return { input: { value: customMinute, onChangeText: setCustomMinute, keyboardType: 'number-pad', maxLength: 2, accessibilityLabel: 'Minute', textAlign: 'center' } };
       if (n === 'Calculated session time') return { content: Number.isFinite(customStart)
         ? clockRange(customStart, customStart + duration * 60000) : 'Enter a valid time' };
-      if (/^Use this time/.test(n)) return press(() => { const clock = `${customHour.padStart(2, '0')}:${customMinute.padStart(2, '0')}`; if (!Number.isFinite(dayTime(fixtureDate, clock))) { setError('Use a valid 24-hour time.'); return; } setSelectedWindow(clock); navigation.replace('oV8Th'); });
-      if (id === 'oV8Th' && n === 'Start time' && content === '14:15') return { content: selectedWindow };
-      if (id === 'oV8Th' && n === 'End time' && content === '14:45') {
-        const end = dayTime(fixtureDate, selectedWindow) + duration * 60000;
-        return { content: new Date(end + 7 * 3600000).toISOString().slice(11, 16) };
-      }
+      if (/^Use this time/.test(n)) return press(() => {
+        const clock = `${customHour.padStart(2, '0')}:${customMinute.padStart(2, '0')}`;
+        if (!Number.isFinite(dayTime(fixtureDate, clock))) { setError('Use a valid 24-hour time.'); return; }
+        setError('');
+        setSelectedWindow(clock); navigation.popTo('oV8Th');
+      });
       if (savedPlan && n === 'Running time window' && /Running · saved plan/.test(trail)) {
         const end = dayTime(fixtureDate, selectedWindow) + duration * 60000;
         return { content: `${selectedWindow} → ${new Date(end + 7 * 3600000).toISOString().slice(11, 16)}` };
       }
-      if (n === 'Logged · Date filter' || /Choose date|Date selector/.test(n) && node.type === 'frame' && node.height === 44) return press(() => { setCalendarReturn(id); go('g1lxA'); });
-      if (/^Day \d+$/.test(n) && /Calendar/.test(trail)) return press(() => { setLogDate(`2026-09-${String(Number(content)).padStart(2, '0')}`); go(calendarReturn); });
-      if (/^Sep \d+/.test(n) && id === 'g1lxA') return press(() => { setLogDate(`2026-09-${String(Number(n.match(/\d+/)?.[0])).padStart(2, '0')}`); go(calendarReturn); });
       if (/^Open (Running|Commute) session/.test(n)) return clearedSessions ? { hidden: true } : press(() => go(ids.detail));
       if (/^Open Activity insights$|Row Comfort pattern|Activity insights (link|card)/i.test(n)) return press(() => go(ids.insights));
       if (n === 'View sessions' || n === 'View 12 runs' || /Browse.*sessions|Running sessions|Open.*sessions/i.test(n) && node.type === 'frame') return press(() => go('A5bjv2'));
       if (id === 'A5bjv2' && node.type === 'frame' && /^\w{3}, \d+ Sep ·/.test(n)) return press(() => go('LucZa'));
-      if (n === 'Field Date') return press(() => { setCalendarReturn(id); go('g1lxA'); });
       if (sessionForm && n === 'Field Chevron' && /Field (Started|Ended)/.test(trail)) return { hidden: true };
       if (node.type === 'text' && n === 'Field Value' && /Field (Started|Ended)/.test(trail)) {
         const end = /Ended/.test(trail);
@@ -1026,7 +1211,7 @@ export default function DesignApp() {
           accessibilityLabel: end ? 'Actual end' : 'Actual start', textAlign: 'right', autoCorrect: false, maxLength: 5 },
         style: { width: 80, minHeight: 26 } };
       }
-      if (node.type === 'text' && n === 'Field Value' && /Field Date/.test(trail) && logDate !== fixtureDate) return { content: new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }).format(Date.parse(logDate)).replace('Sept', 'Sep') };
+      if (node.type === 'text' && n === 'Field Value' && /Field Date/.test(trail)) return { content: dateLabel(logDate) };
       if (n === 'Save' && sessionForm) return press(saveSession);
       if (n === 'Sheet Title' && [ids.checkin, 'N7AAx'].includes(id) && last === 'Session and check-in prompt') return selectedSession
         ? { content: `${activityNames[selectedSession.activity]} · ${clockRange(selectedSession.start, selectedSession.end)}` }
@@ -1068,12 +1253,14 @@ export default function DesignApp() {
       if (id === 'ccIJ9') {
         if (n === 'Cover Title') return { content: referenceFacility.name };
         if (n === 'Badge Text') return { content: referenceFacility.type.toUpperCase() };
-        if (n === 'Info Value' && last === 'Info Address') return { content: referenceFacility.address };
-        if (!demoMode && ['Info Distance', 'Info Hours', 'Info Phone', 'Info Emergency', 'Call'].includes(n)) return { hidden: true };
-        if (!demoMode && n === 'Caveat Text') return { content: 'Sample facility details. Verify information with the provider before visiting.' };
+        if (n === 'Info Address') return { style: { alignItems: 'flex-start', gap: 12 } };
+        if (n === 'Info Value' && last === 'Info Address') return { content: referenceFacility.address, style: { flex: 1, minWidth: 0 } };
+        if (n === 'Call' || (!demoMode || referenceFacility.id !== 'AC41k') &&
+          ['Info Distance', 'Info Hours', 'Info Phone', 'Info Emergency'].includes(n)) return { hidden: true };
+        if (n === 'Caveat Text') return { content: 'Sample facility details. Verify information with the provider before visiting.' };
       }
       if (n === 'Directions Button') return demoMode
-        ? press(() => void Linking.openURL(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(area)}`))
+        ? press(() => openLink(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${referenceFacility.name}, ${referenceFacility.address}`)}`))
         : { hidden: true };
       if (n.startsWith('Cat ') && node.type === 'frame') {
         const category = n.slice(4); return { onPress: () => setTopic(category), selected: category === topic, style: { backgroundColor: category === topic ? '#F5F5F7' : '#2C2C2E' } };
@@ -1090,6 +1277,7 @@ export default function DesignApp() {
         if (n === 'Badge Text') return { content: article.topic.toUpperCase() };
         if (n === 'Cover Title' && article.topic !== 'Air') return { content: article.title };
         if (n === 'Paragraph') return { content: article.body[node.id === 'R7gdUq' ? 0 : 1] };
+        if (n === 'Callout') return { style: { height: 'auto', minHeight: 108 } };
         if (n === 'Callout Title' && article.topic !== 'Air') return { content: 'Check your outlook' };
         if (n === 'Callout Body' && article.topic !== 'Air') return { content: 'Review the forecast for your area and the hours you plan to be outside.' };
         const sourceNames = ['Source BMKG · Prakiraan Cuaca Terbuka, 2026', 'Source CAMS regional ensemble via Open-Meteo', 'Source WHO Air Quality Guidelines, 2021'];
@@ -1120,6 +1308,8 @@ export default function DesignApp() {
       if (n === 'Row Gear up preferences') return press(() => go('Lxxjx'));
       if (n === 'Row Notifications') return press(() => go('jc2Dv'));
       if (n === 'Row Home screen widget') return press(() => go('dCbA4'));
+      if (id === 'dCbA4' && n === 'Widget Previews') return { style: { flexWrap: 'wrap' } };
+      if (id === 'dCbA4' && n === 'Widget Medium') return { style: { maxWidth: '100%' } };
       if (n === 'Row Privacy & security' || n === 'Row Clear local data' || n === 'Row App settings') return press(() => go('B6V0UN'));
       if (n === 'Row Data sources') return press(() => choose('Data sources', ['Open-Meteo', 'BMKG', 'OpenStreetMap'], source => {
         openLink(source === 'BMKG' ? 'https://www.bmkg.go.id/cuaca' : source === 'OpenStreetMap'
@@ -1128,31 +1318,84 @@ export default function DesignApp() {
       if (n === 'Row About Aeriva') return press(() => notice('AERIVA', 'Know your environment. Plan your day.\nVersion 1.0.0'));
       if (/Log out|Logout/.test(n) && node.type === 'frame') return press(signOut);
       if (!demoMode) {
-        if (id === 'vUiT9' && n === 'Note Text') return { content: 'Your display name is saved on this device. Online account changes are not available here.' };
+        if (id === 'vUiT9' && n === 'Note Text') return { content: 'Your name is saved to your account. Email and password cannot be edited here.' };
         if (id === 'vUiT9' && n === 'Avatar Initial') return { content: name.trim().charAt(0).toUpperCase() };
         if (id === 'vUiT9' && n === 'Change Photo') return { style: { opacity: 0.45 } };
-        if (id === 'vUiT9' && n === 'Nav Right') return press(() => {
-          if (name.trim()) { local.update({ name: name.trim() }); back(); } else setError('Enter a display name.');
-        }, 'Save display name');
+        if (id === 'vUiT9' && n === 'Nav Right') return press(() => void saveAccountName(), 'Save display name');
         if (n === 'Row Export my data') return press(() => void exportProfile(), 'Export my data');
         if (n === 'Row Permissions') return Platform.OS === 'web'
           ? press(() => notice('Permissions', 'Change location access in your browser’s site settings.'))
           : press(() => void Linking.openSettings().catch(() => setError('Open permissions in Android settings.')));
         if (n === 'Row Sub' && /\/Row Permissions\//.test(combined)) return { content: 'Location is optional' };
         if (n === 'Row Sub' && /\/Row Session log\//.test(combined)) return { content: `${local.profile?.sessions.length ?? 0} saved sessions` };
-        if (n === 'Row Sub' && /\/Row Comfort check-ins\//.test(combined)) return { content: `${local.profile?.sessions.filter(item => item.checkIn).length ?? 0} check-ins` };
-        if (n === 'Row Sub' && /\/Row Delete account\//.test(combined)) return { content: 'Unavailable in this release' };
-        if (n === 'Delete Note') return { content: 'Clearing local data does not delete your online account.' };
+        if (n === 'Row Sub' && /\/Row Comfort check-ins\//.test(combined)) {
+          const count = local.profile?.sessions.filter(item => item.checkIn).length ?? 0;
+          return { content: `${count} check-in${count === 1 ? '' : 's'}` };
+        }
+        if (n === 'Row Delete account' && session) return press(() => setDeletion({ password: '', error: '' }), 'Delete account');
+        if (n === 'Row Sub' && /\/Row Delete account\//.test(combined)) return { content: 'Requires your current password' };
+        if (n === 'Row Sub' && /\/Row (Notifications|Home screen widget)\//.test(combined)) return {
+          content: !nativeFeatures ? 'Unavailable in this build' : /\/Row Notifications\//.test(combined)
+            ? alertsAllowed ? 'Manage saved reminders' : 'Permission needed' : 'Saved forecast on Android Home',
+        };
+        if (n === 'Delete Note') return { content: 'Account deletion does not clear this device. Export any local data you want to keep using first.' };
         if (id === 'jc2Dv' || id === 'z7kckn') {
-          if (n === 'Perm Title') return { content: 'Notifications unavailable' };
-          if (n === 'Perm Sub') return { content: 'This build does not schedule or send alerts.' };
-          if (n === 'Toggle' || n === 'Group When') return { hidden: true };
-          if (n === 'Notif Note') return { content: 'Open Home to check the latest forecast and BMKG warnings.' };
+          if (!nativeFeatures) {
+            if (n === 'Perm Title') return { content: 'Notifications unavailable' };
+            if (n === 'Perm Sub') return { content: 'Use the AERIVA Android build to schedule reminders.' };
+            if (n === 'Toggle' || n === 'Group When') return { hidden: true };
+            if (n === 'Notif Note') return { content: 'Open Home to check the latest forecast and BMKG warnings.' };
+          } else {
+            const allowAlerts = async () => {
+              try {
+                const allowed = await deviceAlertPermission(true);
+                setAlertsAllowed(allowed);
+                if (!allowed) choose('Allow AERIVA notifications', ['Open Android settings'],
+                  () => void Linking.openSettings().catch(() => setError('Open AERIVA settings from Android.')));
+              } catch { setError('Could not check notification permission.'); }
+            };
+            if (n === 'Perm Text' && !alertsAllowed) return press(() => void allowAlerts(), 'Enable notifications');
+            if (n === 'Perm Title') return { content: alertsAllowed ? 'Notifications are on' : 'Enable notifications' };
+            if (n === 'Perm Sub') return { content: alertsAllowed ? 'Choose which updates you receive' : 'Allow Android to send reminders' };
+            const key = alertNames.find(item => combined.includes(`/Row ${item}/`));
+            const options = (current: string) => commuteOptions(current).filter(Boolean);
+            if (n === 'Toggle' && key) {
+              const selected = Boolean(local.profile?.notifications.includes(key));
+              return { ...press(() => local.update(current => ({ notifications: toggleItem(current.notifications, key) })), key),
+                selected, style: { backgroundColor: selected ? '#F5F5F7' : '#38383A', justifyContent: selected ? 'flex-end' : 'flex-start' } };
+            }
+            if (n === 'Row Daily brief') return {};
+            if (n === 'Row Sub' && last === 'Row Daily brief') return { ...press(() => choose('Daily brief time · WIB', options(local.profile?.briefAt ?? '07:00'),
+              time => local.update({ briefAt: time })), 'Change daily brief time'), content: `${local.profile?.briefAt ?? '07:00'} WIB · tap to change` };
+            if (n === 'Row Quiet hours') return press(() => choose('Quiet hours', ['Change start', 'Change end'], action => {
+              const field = action === 'Change start' ? 'quietStart' : 'quietEnd';
+              choose('Quiet hours · WIB', options(local.profile?.[field] ?? ''), time => local.update({ [field]: time }));
+            }), 'Quiet hours');
+            if (n === 'Row Sub' && last === 'Row Quiet hours') return { content: `${local.profile?.quietStart ?? '22:00'} – ${local.profile?.quietEnd ?? '06:00'} WIB` };
+            if (n === 'Notif Note') return { content: 'Daily reminders and saved plans work on this device. Rain alerts use the forecast last loaded in AERIVA.' };
+          }
         }
         if (id === 'dCbA4') {
-          if (n === 'Widget Intro') return { content: 'Design preview · the Android widget is not installed in this build.' };
-          if (n === 'Toggle' || n === 'Group Add it to your home screen') return { hidden: true };
-          if (n === 'Widget Note') return { content: 'The sample readings above are not a live forecast.' };
+          if (n === 'Widget Intro') return { content: nativeFeatures ? 'On Android, the widget shows your last saved Home forecast.'
+            : 'Design preview · the Android widget is not installed in this build.' };
+          if (!nativeFeatures && (n === 'Toggle' || n === 'Group Add it to your home screen')) return { hidden: true };
+          if (nativeFeatures && n === 'Toggle' && last === 'Row Last updated') return { hidden: true };
+          if (nativeFeatures && n === 'Toggle' && last === 'Row Show location') {
+            const selected = local.profile?.widgetCity ?? true;
+            return { ...press(() => local.update({ widgetCity: !selected }), 'Show location'), selected,
+              style: { backgroundColor: selected ? '#F5F5F7' : '#38383A', justifyContent: selected ? 'flex-end' : 'flex-start' } };
+          }
+          if (n === 'Row Sub' && last === 'Row Show location' && nativeFeatures) return { content: local.profile?.widgetCity ? area : 'Hidden' };
+          if (n === 'Row Activity' && nativeFeatures) return press(() => choose('Widget activity', Object.values(activityNames), selected => {
+            const widgetActivity = (Object.keys(activityNames) as Activity[]).find(key => activityNames[key] === selected);
+            if (widgetActivity) local.update({ widgetActivity });
+          }), 'Widget activity');
+          if (n === 'Row Sub' && last === 'Row Activity' && nativeFeatures) return {
+            content: activityNames[local.profile?.widgetActivity ?? prefs?.activity ?? 'Aktivitas luar ruang'],
+          };
+          if (n === 'Widget Note') return { content: nativeFeatures
+            ? 'The examples above are previews. Open AERIVA to update the installed widget.'
+            : 'The sample readings above are not a live forecast.' };
         }
         if (id === 'Lxxjx') {
           const hidden = local.profile?.hiddenGear ?? [];
@@ -1179,7 +1422,7 @@ export default function DesignApp() {
               const gear = entries.find(entry => entry.label === label);
               if (gear) local.update(current => ({ hiddenGear: toggleItem(current.hiddenGear ?? [], gear.id) }));
             });
-          }, 'Manage checklist items');
+          }, n === 'Gear settings' ? 'Gear settings' : 'Manage checklist items');
         }
         if (n === 'Toggle' && /\/Row Haptics\//.test(combined)) return {
           onPress: () => local.update(current => ({ haptics: !current.haptics })), label: 'Haptics',
@@ -1187,9 +1430,7 @@ export default function DesignApp() {
           style: { backgroundColor: local.profile?.haptics ? '#F5F5F7' : '#38383A', justifyContent: local.profile?.haptics ? 'flex-end' : 'flex-start' },
         };
       }
-      if (id === 'vUiT9' && /^Save/.test(n) && node.type === 'frame') return press(() => {
-        if (name.trim()) { local.update({ name: name.trim() }); back(); } else setError('Enter a display name.');
-      });
+      if (id === 'vUiT9' && n === 'Save' && node.type === 'frame') return press(() => void saveAccountName(), 'Save changes');
       if (n === 'Toggle') {
         const row = [...ancestors].reverse().find(parent => parent.name?.startsWith('Row '));
         const key = row?.name ?? combined;
@@ -1224,7 +1465,13 @@ export default function DesignApp() {
     const extension = id === ids.home ? screens.jJqHn : id === ids.profile ? screens.P4OJQ1 : id === 'ElOZr' ? screens.oybqf : id === 'B6V0UN' ? screens.FM3d3 : undefined;
     if (extension) {
       const body = extension.children?.find(child => child.name === 'Body');
-      if (body) extra = <View style={{ width: '100%', gap: body.gap ?? 16, marginTop: id === ids.home ? 32 : 0 }}>{body.children?.filter(child => child.name !== 'Spacer' && !['Article Header', 'Article Image'].includes(child.name ?? '')).map(child => <NativeNode key={child.id} node={child} ancestors={[extension, body]} />)}</View>;
+      if (body) extra = <View style={{ width: '100%', gap: body.gap ?? 16, marginTop: id === ids.home ? 32 : 0 }}>
+        {body.children?.filter(child => child.name !== 'Spacer' &&
+          (id !== 'ElOZr' || !['Art Title', 'Art Meta'].includes(child.name ?? '')))
+          .map(child => <NativeNode key={child.id} node={child} ancestors={[extension, body]} />)}
+        {!demoMode && id === 'B6V0UN' && local.hasDetachedData ? <CourtButton label="Clear data from deleted accounts"
+          onPress={() => choose('Clear old account data on this device?', ['Clear old account data'], local.discardDetachedData)} /> : null}
+      </View>;
     }
     if (publicFacilities) extra = <CourtFacilities token={publicFacilities.token} signInAgain={signOut}
       selectFacility={facilityId => navigation.navigate('courtFacility', { facilityId })}
@@ -1235,26 +1482,49 @@ export default function DesignApp() {
       {healthcarePreview && <CourtButton label="Kembali ke fasilitas publik" onPress={back} />}
       <PenScreen screenId={healthcarePreview ? ids.facilities : editingCommute ? ids.commute
         : editingLocation ? ids.location : editingActivities ? ids.activities : id} bind={bind} bottomInset={insets.bottom} extra={extra}
-        onDismiss={back} notice={hasPenPanel(id) || sessionForm ? errorText : undefined} />
+        afterSubtitle={!demoMode && session && id === ids.discover
+          ? <CourtButton label="Jelajahi acara LocalLoop" onPress={() => go('localEvents')} /> : undefined}
+        onDismiss={back} notice={hasPenPanel(id) || sessionForm ? errorText : undefined} compactCalendar={compactCalendar} />
       {errorText && !hasPenPanel(id) && !sessionForm ? <View pointerEvents="none" style={{ position: 'absolute', left: 16, right: 16, bottom: 104, padding: 12, borderRadius: 12, backgroundColor: '#2C2C2E' }}>{errorText}</View> : null}
     </View>;
   }
-  const preview = demoMode && Platform.OS === 'web' && typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('screen') : null;
   if (fontError) return <SafeAreaProvider><View style={{ flex: 1, backgroundColor: '#000', justifyContent: 'center', padding: 24 }}><Text style={{ color: '#FFF' }}>Font could not be loaded. Restart the app.</Text></View></SafeAreaProvider>;
   if (!loaded || !local.ready || !viewReady) return <SafeAreaProvider><StatusBar style="light" /><View style={{ flex: 1, backgroundColor: '#000', alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color="#F5F5F7" /></View></SafeAreaProvider>;
   const initial = preview && screens[preview] ? preview : Platform.OS !== 'web' ? 'UT7O6'
     : demoMode && local.email && local.profile?.preferences ? ids.home : ids.login;
+  const dismissDeletion = () => { if (!accountBusy) setDeletion(undefined); };
+  const confirmDeletion = async () => {
+    if (!deletion?.password || !session || accountBusy) return;
+    setAccountBusy(true);
+    setDeletion({ ...deletion, error: '' });
+    try {
+      await deleteAccount(session.token, deletion.password);
+      local.detach();
+      setSession(null);
+      setDeletion(undefined);
+      setPassword(''); setError('');
+      navigator.resetRoot({ index: 0, routes: [{ name: ids.login }] });
+    } catch (failure) {
+      setDeletion({ password: '', error: failure instanceof ApiError ? failure.message : 'Could not delete your account.' });
+    } finally {
+      setAccountBusy(false);
+    }
+  };
   return <SafeAreaProvider><StatusBar style="light" />
     <View style={{ flex: 1, width: '100%', maxWidth: Platform.OS === 'web' ? 390 : undefined, alignSelf: 'center', backgroundColor: '#000000' }}>
-      <NavigationContainer theme={DarkTheme} ref={navigator} onStateChange={() => setFocusedRoute(navigator.getCurrentRoute()?.name ?? '')}>
+      <NavigationContainer theme={DarkTheme} ref={navigator} onStateChange={() => {
+        cancelLocation(); setFocusedRoute(navigator.getCurrentRoute()?.name ?? '');
+      }}>
         <Stack.Navigator initialRouteName={initial} screenOptions={{ headerShown: false, contentStyle: { backgroundColor: '#000000' }, animation: 'fade', animationDuration: 200 }}>
           {Object.keys(screens).map(id => <Stack.Screen key={id} name={id} options={{ title: screens[id].name }}>
             {({ navigation }) => <DesignRoute id={id} navigation={navigation} render={renderScreen} />}
           </Stack.Screen>)}
-          <Stack.Screen name="courtFacility" options={{ title: 'Detail fasilitas publik' }}>
-            {({ navigation, route }) => <DesignRoute id="courtFacility" navigation={navigation}
-              render={(id, nav, insets) => renderScreen(id, nav, insets, route.params?.facilityId)} />}
-          </Stack.Screen>
+          {Object.entries({ courtFacility: 'Detail fasilitas publik', localEvents: 'Acara LocalLoop', localEvent: 'Detail acara',
+            visitFacility: 'Pilih fasilitas', visitPreview: 'Rencana kunjungan' }).map(([id, title]) =>
+            <Stack.Screen key={id} name={id} options={{ title }}>
+              {({ navigation, route }) => <DesignRoute id={id} navigation={navigation}
+                render={(id, nav, insets) => renderScreen(id, nav, insets, route.params)} />}
+            </Stack.Screen>)}
           <Stack.Screen name="healthcareReference" options={{ title: 'Referensi kesehatan' }}>
             {({ navigation }) => <DesignRoute id="healthcareReference" navigation={navigation} render={renderScreen} />}
           </Stack.Screen>
@@ -1272,6 +1542,21 @@ export default function DesignApp() {
           </Stack.Screen>
         </Stack.Navigator>
       </NavigationContainer>
+      <Modal visible={Boolean(deletion)} transparent onRequestClose={dismissDeletion} animationType="none">
+        {deletion && <View style={{ flex: 1, width: '100%', maxWidth: Platform.OS === 'web' ? 390 : undefined, alignSelf: 'center' }}>
+          <PanelLayer label="Delete online account" centered onDismiss={dismissDeletion}
+            header={<Text accessibilityRole="header" style={{ ...textStyle, color: '#F5F5F7', fontSize: 20 }}>Delete online account?</Text>}
+            footer={<CourtButton label="Cancel" onPress={dismissDeletion} disabled={accountBusy} />}>
+            <Text style={textStyle}>This permanently deletes your online account. Local records stay on this device but will no longer be linked to a login.</Text>
+            <TextInput accessibilityLabel="Current password" placeholder="Current password" placeholderTextColor="#A1A1A6"
+              secureTextEntry autoCapitalize="none" autoCorrect={false} value={deletion.password} editable={!accountBusy}
+              onChangeText={value => setDeletion({ password: value, error: '' })}
+              style={{ ...textStyle, fontSize: 16, color: '#F5F5F7', minHeight: 48, paddingHorizontal: 12, backgroundColor: '#1C1C1E', borderRadius: 12 }} />
+            {deletion.error ? <Text role="alert" style={{ ...textStyle, color: '#FF8299' }}>{deletion.error}</Text> : null}
+            <CourtButton label={accountBusy ? 'Deleting…' : 'Permanently delete account'} onPress={() => void confirmDeletion()} disabled={accountBusy || !deletion.password} />
+          </PanelLayer>
+        </View>}
+      </Modal>
       <Modal visible={Boolean(choice)} transparent onRequestClose={dismissChoice} animationType="none">
         {choice && <View style={{ flex: 1, width: '100%', maxWidth: Platform.OS === 'web' ? 390 : undefined, alignSelf: 'center' }}>
           <PanelLayer label={choice.title} centered={'message' in choice} onDismiss={dismissChoice}

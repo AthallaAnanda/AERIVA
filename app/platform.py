@@ -3,6 +3,7 @@ import hmac
 import json
 import os
 import re
+import secrets
 import sqlite3
 from collections import defaultdict, deque
 from contextlib import contextmanager
@@ -96,6 +97,8 @@ class Database:
                     password_hash TEXT NOT NULL, role TEXT NOT NULL, scope TEXT
                 );
             """ + schema)
+            if not any(row["name"] == "session_key" for row in db.execute("PRAGMA table_info(account)")):
+                db.execute("ALTER TABLE account ADD COLUMN session_key TEXT")
 
     def create_account(self, data, role="user", scope=None):
         with hash_slots:
@@ -104,8 +107,8 @@ class Database:
         with self.transaction(write=True) as db:
             try:
                 cursor = db.execute(
-                    "INSERT INTO account(name,email,password_hash,role,scope) VALUES (?,?,?,?,?)",
-                    (data.name, email, digest, role, scope),
+                    "INSERT INTO account(name,email,password_hash,role,scope,session_key) VALUES (?,?,?,?,?,?)",
+                    (data.name, email, digest, role, scope, secrets.token_hex(16)),
                 )
             except sqlite3.IntegrityError as exc:
                 raise Error(409, "ACCOUNT_EXISTS", "Email sudah terdaftar.") from exc
@@ -180,8 +183,8 @@ def platform(title, db):
             claims = jwt.decode(credentials.credentials, secret, algorithms=["HS256"],
                                 issuer=title, options={"require": ["exp", "sub", "iss"]})
             with db.transaction() as conn:
-                account = conn.execute("SELECT id,role,scope FROM account WHERE id=?", (claims["sub"],)).fetchone()
-            if not account:
+                account = conn.execute("SELECT id,role,scope,session_key FROM account WHERE id=?", (claims["sub"],)).fetchone()
+            if not account or account["session_key"] != claims.get("session_key"):
                 raise jwt.InvalidTokenError()
             return dict(account)
         except jwt.InvalidTokenError as exc:
@@ -189,12 +192,13 @@ def platform(title, db):
 
     def login(data: Login):
         with db.transaction() as conn:
-            row = conn.execute("SELECT id,password_hash FROM account WHERE email=?", (data.email.lower(),)).fetchone()
+            row = conn.execute("SELECT id,password_hash,session_key FROM account WHERE email=?", (data.email.lower(),)).fetchone()
         with hash_slots:
             valid = passwords.verify(data.password, row["password_hash"] if row else dummy)
         if not valid or not row:
             raise Error(401, "INVALID_CREDENTIALS", "Email atau kata sandi salah.")
-        token = jwt.encode({"sub": str(row["id"]), "iss": title, "exp": datetime.now(UTC) + timedelta(hours=1)},
+        token = jwt.encode({"sub": str(row["id"]), "iss": title, "session_key": row["session_key"],
+                            "exp": datetime.now(UTC) + timedelta(hours=1)},
                            secret, algorithm="HS256")
         return {"access_token": token, "token_type": "bearer", "expires_in": 3600}
 

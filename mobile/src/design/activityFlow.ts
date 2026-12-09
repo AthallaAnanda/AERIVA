@@ -23,7 +23,7 @@ export function plansForDay(profile: ProfileData | undefined, day: string) {
     const start = dayTime(day, routine.time);
     return routine.days.includes(weekday) && start >= routine.createdAt ? [{
       id: `${routine.id}:${day}`, routineId: routine.id, activity: routine.activity, city: routine.city,
-      area: routine.area, start, end: start + routine.duration * 60000,
+      area: routine.area, coordinates: routine.coordinates, start, end: start + routine.duration * 60000,
     }] : [];
   });
   return [...(profile?.plans ?? []).filter(plan => localDay(plan.start) === day), ...planned]

@@ -10,6 +10,7 @@ import httpx
 from .environment import ForecastSlot, INDICATORS, IndicatorReading
 
 WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
+ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
 AIR_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
 WEATHER = ("temperature", "apparent_temperature", "precipitation_probability", "uv_index")
 PLANNING_WEATHER = (*WEATHER, "rain", "showers", "relative_humidity", "weather_code")
@@ -25,7 +26,7 @@ class OpenMeteo:
         self.cache = OrderedDict()
 
     async def read(self, url, fields, point, start_date, end_date):
-        key = (url, point, start_date, end_date)
+        key = (url, fields, point, start_date, end_date)
         cached = self.cache.get(key)
         if cached and monotonic() - cached[0] < 300:
             self.cache.move_to_end(key)
@@ -67,7 +68,7 @@ class OpenMeteo:
                 break
         return {}, None
 
-    async def slots(self, point, period, *, planning=False):
+    async def slots(self, point, period, *, planning=False, historical=False):
         start_day = period.start.date().isoformat()
         # Rain is recorded at the END of the accumulation hour, including 00:00 on the next day.
         last_start = (period.end - timedelta(microseconds=1)).replace(minute=0, second=0, microsecond=0)
@@ -81,17 +82,21 @@ class OpenMeteo:
             except TimeoutError:
                 return {}, None
 
-        weather, air = await asyncio.gather(
-            bounded_read(WEATHER_URL, PLANNING_WEATHER if planning else WEATHER, weather_end),
-            bounded_read(AIR_URL, PLANNING_AIR if planning else ("us_aqi",), end_day),
-        )
+        if historical:
+            weather = await bounded_read(ARCHIVE_URL, ("apparent_temperature", "rain"), weather_end)
+            air = {}, None
+        else:
+            weather, air = await asyncio.gather(
+                bounded_read(WEATHER_URL, PLANNING_WEATHER if planning else WEATHER, weather_end),
+                bounded_read(AIR_URL, PLANNING_AIR if planning else ("us_aqi",), end_day),
+            )
         instant = period.start.replace(minute=0, second=0, microsecond=0)
         slots = []
         while instant < period.end:
             readings = []
             for fields, (rows, fetched), source in (
                 ((*WEATHER, "rain_amount", "relative_humidity", "weather_code") if planning else WEATHER,
-                 weather, "Open-Meteo Weather"),
+                  weather, "Open-Meteo Historical Weather" if historical else "Open-Meteo Weather"),
                 (PLANNING_AIR if planning else ("us_aqi",), air,
                  "Open-Meteo / CAMS Air Quality" if planning else "Open-Meteo Air Quality"),
             ):
@@ -102,6 +107,8 @@ class OpenMeteo:
                     value = sample.get(field)
                     if field == "rain_amount" and "rain" in sample and "showers" in sample:
                         value = sample["rain"] + sample["showers"]
+                    if field == "rain_amount" and historical:
+                        value = sample.get("rain")
                     unit = INDICATORS[field][0] if field in INDICATORS else UNITS.get(field, "°C")
                     readings.append(IndicatorReading(field, value, unit, "available" if value is not None else
                                                      "unavailable", source if value is not None else None,

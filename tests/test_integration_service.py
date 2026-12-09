@@ -112,6 +112,17 @@ class IntegrationAPI(TestCase):
         assessment = next(url for url in self.calls if url.path.endswith("/assessment"))
         self.assertEqual(float(assessment.params["lat"]), FACILITY["location"]["lat"])
 
+    def test_combined_preview_uses_explicit_slot_and_facility_coordinates(self):
+        self.event.update({"starts_at": "2026-12-09T07:00:00+07:00", "ends_at": "2026-12-09T08:00:00+07:00",
+                           "latitude": -6.2, "longitude": 106.8})
+        result = self.get("/api/visit-preview", event_id=7, facility_id=FACILITY["id"], start=START, end=END).json()
+        self.assertEqual(result["availability"]["data"]["slots"][0]["unit_id"], "demo")
+        for suffix in ("/availability", "/assessment"):
+            request = next(url for url in self.calls if url.path.endswith(suffix))
+            self.assertEqual({k: request.params[k] for k in ("start", "end")}, {"start": START, "end": END})
+        self.assertEqual(float(request.params["lon"]), FACILITY["location"]["lon"])
+        self.assertFalse(result["is_reservation_confirmation"])
+
     def test_slot_range_and_coordinates_are_validated_before_partner_calls(self):
         path = f"/api/facilities/{FACILITY['id']}/availability"
         for route, params in (

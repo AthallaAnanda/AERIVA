@@ -1,4 +1,4 @@
-import type { Activity, Hour } from './ApiService';
+import type { Activity, Hour, Point } from './ApiService';
 
 export const cities = ['Bandung', 'Jakarta', 'Yogyakarta', 'Surabaya'] as const;
 export type City = typeof cities[number];
@@ -18,14 +18,14 @@ export type Session = { id: string; activity: Activity; city: City; area?: strin
 export type Preferences = {
   city: City; activity: Activity; sensitivity: Sensitivity[]; activeStart: string; activeEnd: string;
   departStart: string; departEnd: string; returnStart: string; returnEnd: string; activities?: string[];
-  area?: string;
+  area?: string; coordinates?: Point;
 };
 export const defaults: Preferences = {
   city: 'Bandung', activity: 'Jalan kaki', sensitivity: [], activeStart: '', activeEnd: '',
   departStart: '', departEnd: '', returnStart: '', returnEnd: '',
 };
-export type PlannedActivity = { id: string; activity: Activity; start: number; end: number; city: City; area?: string; routineId?: string };
-export type WeeklyRoutine = { id: string; activity: Activity; area: string; city: City; days: number[]; time: string; duration: number; createdAt: number };
+export type PlannedActivity = { id: string; activity: Activity; start: number; end: number; city: City; area?: string; coordinates?: Point; routineId?: string };
+export type WeeklyRoutine = { id: string; activity: Activity; area: string; coordinates?: Point; city: City; days: number[]; time: string; duration: number; createdAt: number };
 export type ProfileData = {
   plans?: PlannedActivity[];
   routines?: WeeklyRoutine[];

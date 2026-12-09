@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ApiError, forecastDay, getLiveOutlook } from '../ApiService';
-import type { LiveOutlookData } from '../ApiService';
+import type { LiveOutlookData, Point } from '../ApiService';
 import { dayTime, localDay } from '../domain';
 import type { Preferences } from '../domain';
 import { commuteWindow } from '../../../mobile-rules/activity-planning.mjs';
@@ -23,25 +23,27 @@ type Forecast = { data?: LiveOutlookData; error?: ApiError; loading: boolean };
 type Period = LiveOutlookData['periods'][number];
 export const forecastScreens = new Set(['I4T1y', 'jJqHn', 'A1zm7I', ...Object.keys(details)]);
 
-export function useLiveForecast(token: string | undefined, area: string, day: string) {
+export function useLiveForecast(token: string | undefined, area: string, day: string, coordinates?: Point) {
   const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState<(Forecast & { area: string; day: string; token: string })>();
+  const lat = coordinates?.lat, lon = coordinates?.lon;
+  const location = lat === undefined || lon === undefined ? area : `${lat},${lon}`;
+  const [result, setResult] = useState<(Forecast & { location: string; day: string; token: string })>();
   useEffect(() => {
     if (!token) { setResult(undefined); return; }
-    const scope = { token, area, day };
+    const scope = { token, location, day };
     let current = true;
     const keep = (previous: typeof result) =>
-      previous?.token === token && previous.area === area && previous.day === day ? previous.data : undefined;
+      previous?.token === token && previous.location === location && previous.day === day ? previous.data : undefined;
     setResult(previous => ({ ...scope, data: keep(previous), loading: true }));
-    void getLiveOutlook(token, area, day).then(data => {
+    void getLiveOutlook(token, lat === undefined || lon === undefined ? area : { lat, lon }, day).then(data => {
       if (current) setResult({ ...scope, data, loading: false });
     }).catch(error => {
       if (current) setResult(previous => ({ ...scope, data: keep(previous), loading: false,
         error: error instanceof ApiError ? error : new ApiError(502, 'Forecast unavailable.') }));
     });
     return () => { current = false; };
-  }, [token, area, day, attempt]);
-  const state = result?.token === token && result?.area === area && result?.day === day ? result : undefined;
+  }, [token, area, day, location, lat, lon, attempt]);
+  const state = result?.token === token && result?.location === location && result?.day === day ? result : undefined;
   return { ...state, loading: state?.loading ?? Boolean(token), reload: () => setAttempt(value => value + 1),
     clear: () => { setResult(undefined); setAttempt(value => value + 1); } };
 }

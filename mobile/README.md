@@ -12,7 +12,7 @@ cp -n .env.example .env
 npx expo start
 ```
 
-Pasang Expo Go yang sesuai dengan SDK 58 di Android, sambungkan ponsel dan komputer ke jaringan yang sama, lalu pindai kode QR. Jika jaringan lokal tidak terhubung, coba `npx expo start --tunnel`. Tunnel Metro ini tidak mengekspos Integration API.
+Gunakan Expo Go SDK 58 untuk alur yang tidak memerlukan widget atau notifikasi. Untuk menguji fitur Android tersebut, siapkan Android SDK, hubungkan perangkat/emulator, lalu jalankan `npx expo run:android` dan `npx expo start --dev-client`. Jika jaringan lokal tidak terhubung, coba `npx expo start --dev-client --tunnel`. Tunnel Metro ini tidak mengekspos Integration API.
 
 Mode live (default) menggunakan `EXPO_PUBLIC_AERIVA_BASE_URL` untuk login,
 registrasi, dan prakiraan Home. Isi `EXPO_PUBLIC_INTEGRATION_URL` dengan origin
@@ -34,7 +34,11 @@ aktif otomatis saat request gagal.
 4. **Activities → Logged → Log**: isi waktu sesi, simpan, buka detail, lalu isi atau ubah comfort check-in. Validasi menolak waktu selesai sebelum mulai dan sesi bertumpuk.
 5. **Facilities → Fasilitas publik (live)**: buka fasilitas CourtSlot, pilih tanggal WIB, lalu tekan **Cek kondisi slot** pada jam mendatang yang tersedia. Daftar, detail, dan slot berasal dari integrator; kondisi lingkungan berasal dari Core AERIVA untuk jam slot dan koordinat fasilitas. Jika sudah malam, pilih **Hari berikutnya**. Rentang kalender CourtSlot bisa lebih panjang daripada horizon prakiraan AERIVA. Ketersediaan bukan konfirmasi reservasi.
 6. **Referensi kesehatan (pratinjau)** tetap terpisah dari CourtSlot. Pencarian dan filter fasilitas kesehatan masih memakai contoh desain. **Discover**, pengaturan profil, personalisasi, checklist perlengkapan, dan preferensi aplikasi mengikuti komponen sumber desain.
-7. **Rain & commute → Edit commute windows**: simpan rentang berangkat dan pulang dalam `HH:MM` WIB. Grafik hujan menunjukkan peluang hujan per jam. Aplikasi membandingkan kondisi pada jam prakiraan lengkap dalam rentang pilihan; jika datanya tidak cukup atau kondisinya serupa, aplikasi tidak memaksakan saran. Peringatan BMKG ditampilkan terpisah.
+7. **Rain & commute → Edit commute windows**: pilih jam berangkat dan pulang melalui dropdown WIB. Grafik hujan menunjukkan peluang hujan per jam. Aplikasi membandingkan kondisi pada jam prakiraan lengkap dalam rentang pilihan; jika datanya tidak cukup atau kondisinya serupa, aplikasi tidak memaksakan saran. Peringatan BMKG ditampilkan terpisah.
+8. **Forgot password**, simpan nama di **Edit profile**, atau **Delete account** dari **Privacy & security** memakai Core yang sudah mendukung endpoint akun baru. Penghapusan meminta kata sandi dan melepaskan data lokal dari login, sesuai Pen. Ekspor dulu bila perlu menggunakan data itu lagi. Tombol **Clear data from deleted accounts** di Settings menghapus salinan terlepas pada perangkat ini.
+9. **Notifications** dan **Home screen widget** tersedia di build Android khusus. Untuk menguji, beri izin, simpan jadwal di luar quiet hours, lalu pasang widget Small dan Medium dari launcher. Cek bahwa perubahan lokasi, opsi sembunyikan lokasi, dan logout memperbarui widget.
+10. **Discover → Jelajahi acara LocalLoop**: pilih acara publik, lalu buka **Lihat outlook lingkungan**. Aplikasi memakai koordinat acara bila tersedia; kalau tidak ada, pilih distrik secara eksplisit. Outlook lokasi tidak berlaku untuk acara online.
+11. Dari acara tatap muka, buka **Buat rencana kunjungan**. Pilih fasilitas, tanggal WIB, dan satu slot CourtSlot. Pratinjau menampilkan acara LocalLoop, hasil cek ulang slot, dan prakiraan AERIVA untuk lokasi serta waktu fasilitas. Tidak ada reservasi, pendaftaran acara, atau anggapan bahwa fasilitas adalah lokasi acara.
 
 ## Acuan visual dan aset
 
@@ -60,11 +64,22 @@ Pembuatan font memerlukan `fonttools`. Proses impor tidak dibutuhkan untuk menja
 
 Mode live menghubungkan login, kartu Home, grafik detail indikator, dan kondisi
 slot ke Core. Alur fasilitas CourtSlot memakai integrator. Jika CourtSlot tidak
-memberikan koordinat fasilitas, aplikasi tidak menebak lokasinya. GPS memilih
-area referensi terdekat yang didukung; koordinat pengguna tidak disimpan.
+memberikan koordinat fasilitas, aplikasi tidak menebak lokasinya. **Use my current location**
+menggunakan koordinat perangkat, bukan perkiraan pusat distrik. Lokasi Home dan
+rencana disimpan terpisah di perangkat dan dikirim ke Core saat meminta prakiraan.
+Jika GPS tidak tersedia, pengguna tetap dapat memilih area referensi secara manual.
+Peta referensi di pemilih area bisa digeser dan diperbesar dengan pinch atau
+tombol `+`/`−`. Menggeser peta tidak mengganti area yang dipilih lewat pencarian atau GPS.
+Log sesi menyimpan nama area saja, bukan koordinat atau rute.
+Jam commute pagi dan sore dipilih lewat dropdown WIB dengan interval 15 menit.
 Jika pembaruan pada tanggal yang sama gagal, data sebelumnya ditandai sebagai
-prakiraan lama. Layar acara LocalLoop, pemulihan email, notifikasi terjadwal,
-dan widget Android belum terhubung. Lihat [audit alur](flow-audit.md).
+ prakiraan lama. Detail sesi di distrik referensi dapat menampilkan estimasi
+ cuaca arsip untuk jam yang dicatat. Arsip bisa terlambat dan tidak mengisi AQI,
+ UV, korelasi kesehatan, atau kondisi GPS tanpa distrik. Notifikasi lokal
+ dijadwalkan dari rencana dan prakiraan yang terakhir dimuat, bukan push yang
+ memantau perubahan prakiraan saat aplikasi ditutup. Widget memakai snapshot
+ tersimpan, bukan GPS latar belakang. Edit email dan foto akun
+ serta verifikasi SMTP dan Android di perangkat masih terpisah. Lihat [audit alur](flow-audit.md).
 
 ## Verifikasi
 
@@ -76,6 +91,6 @@ npm run test:ui
 AERIVA_UI_LIVE=1 npm run test:ui
 ```
 
-Tes UI memakai Playwright (Microsoft Edge pada Windows; Chromium pada sistem lain). Mode bawaan memeriksa 81 frame pada lebar 320 px, interaksi panel, dan geometri Home pada 390×844. Mode live memakai respons HTTP tiruan untuk memeriksa onboarding, rencana, log sesi, prakiraan, dan CourtSlot. Di browser mode demo, `/?screen=I4T1y` membuka Home; ID lain tersedia di `screens.json`.
+Tes UI memakai Playwright (Microsoft Edge pada Windows; Chromium pada sistem lain). Mode bawaan memeriksa 81 frame pada 320×568 dan 390×844, interaksi panel, dan gestur peta. Mode live memakai respons HTTP tiruan untuk memeriksa onboarding, rencana, log sesi, prakiraan, dan CourtSlot. Di browser mode demo, `/?screen=I4T1y` membuka Home; ID lain tersedia di `screens.json`.
 
-Pratinjau dan screenshot web tidak menggantikan uji Expo Go pada HP. Jalankan juga bundel native dengan `npx expo export --platform android --output-dir dist` dan uji QR Expo Go pada perangkat.
+Pratinjau web dan `npx expo export --platform android --output-dir dist` tidak menggantikan uji APK. Gunakan build khusus untuk memverifikasi pengiriman notifikasi, izin Android, dan widget Small/Medium.

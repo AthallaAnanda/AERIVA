@@ -27,6 +27,26 @@ test('Home matches the supplied 390×844 layout and floating navigation', async 
   for (const label of ['Home', 'Activities', 'Facilities', 'Discover', 'Profile']) await expect(page.getByRole('button', { name: label, exact: true })).toBeVisible();
 });
 
+test('the bottom tabs stay reachable on a short viewport while content scrolls', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto('/?screen=DmI6a');
+  const home = page.getByRole('button', { name: 'Home', exact: true });
+  await expect(home).toBeInViewport({ ratio: 1 });
+  const before = await home.boundingBox();
+  const scrollTop = await page.getByTestId('pen-screen').evaluate(root => {
+    const body = [...root.querySelectorAll('div')].find(node =>
+      getComputedStyle(node).overflowY === 'auto' && node.scrollHeight > node.clientHeight);
+    if (!body) return 0;
+    body.scrollTop = 400;
+    return body.scrollTop;
+  });
+  expect(scrollTop).toBeGreaterThan(0);
+  await expect(home).toBeInViewport({ ratio: 1 });
+  expect(await home.boundingBox()).toEqual(before);
+  await home.click();
+  await expect(page.getByTestId('pen-vFSEW')).toBeInViewport({ ratio: 1 });
+});
+
 test('all Pen panels fit a short viewport and keep their actions reachable', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 568 });
   for (const [screen, panelId, actionId, centered] of [
@@ -36,7 +56,7 @@ test('all Pen panels fit a short viewport and keep their actions reachable', asy
     ['ua08u', 'KSMge', 'GvPkX'],
     ['LFKZH', 'FumIB', 'zueOw'],
     ['MtzwC', 'SqdEw'],
-    ['g1lxA', 'gwWsb', 'I1oc1V'],
+    ['g1lxA', 'gwWsb', 'calendar-day:2026-09-01'],
     ['eps0R', 'NsIjW', 'WEn67'],
     ['u4Bn5U', 'WSOd6', 'dc0ih'],
     ['N7AAx', 'T5O8B', 'BBXAT'],
@@ -107,6 +127,73 @@ test('choose an activity and custom time, then persist the plan', async ({ page 
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('aeriva:profile:v1')!).profiles['rani@aeriva.app'].plans.length)).toBe(1);
 });
 
+test('the custom time preview keeps one selected slot even if it matches an alternative', async ({ page }) => {
+  await page.goto('/?screen=oV8Th');
+  const selected = page.getByTestId('pen-R6DrS');
+  await expect(selected.getByTestId('pen-dwplG')).toHaveText('14:15');
+  await expect(selected.getByText('Custom time · Unscored')).toBeVisible();
+  await page.getByRole('button', { name: 'Check another time' }).click();
+  await page.getByLabel('Hour', { exact: true }).fill('10');
+  await page.getByLabel('Minute', { exact: true }).fill('30');
+  await page.getByTestId('pen-L4wqMv').click();
+  await expect(selected.getByTestId('pen-dwplG')).toHaveText('10:30');
+  await expect(page.getByTestId('pen-UV0av')).toHaveCount(0);
+  await expect(page.getByTestId('pen-xI0Ix')).toBeVisible();
+});
+
+test('the reference map pans and zooms without moving its controls or changing the selected district', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto('/?screen=W0LVzV');
+  await page.getByRole('button', { name: 'Change area', exact: true }).click();
+  const search = page.getByRole('textbox', { name: 'Search a city or district' });
+  const gps = page.getByRole('button', { name: 'Use my current location' });
+  const confirm = page.getByRole('button', { name: 'Use this area', exact: true });
+  await expect(page.getByText(/Drag to explore the reference map/)).toBeInViewport();
+  const controls = [search, gps, confirm];
+  const positions = await Promise.all(controls.map(control => control.boundingBox()));
+  const image = page.getByTestId('area-map-image');
+  const initial = (await image.boundingBox())!;
+  await page.getByRole('button', { name: 'Zoom in' }).click();
+  await expect.poll(async () => (await image.boundingBox())!.width).toBeGreaterThan(initial.width);
+  const beforeDrag = (await image.boundingBox())!;
+  const pan = (await page.getByTestId('area-map-pan').boundingBox())!;
+  await page.mouse.move(pan.x + 100, pan.y + 30);
+  await page.mouse.down();
+  await page.mouse.move(pan.x + 145, pan.y + 60, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(async () => (await image.boundingBox())!.x).toBeGreaterThan(beforeDrag.x + 20);
+  await expect.poll(async () => (await image.boundingBox())!.y).toBeGreaterThan(beforeDrag.y + 10);
+  expect(await Promise.all(controls.map(control => control.boundingBox()))).toEqual(positions);
+  await expect(page.getByText('Kebayoran Baru', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Zoom out' }).click();
+  await expect.poll(async () => (await image.boundingBox())!.width).toBeLessThan(beforeDrag.width);
+  await search.fill('Bandung');
+  await page.getByRole('button', { name: 'Bandung, Coblong', exact: true }).click();
+  await confirm.click();
+  await expect(page.getByText('Bandung, Coblong', { exact: true })).toBeVisible();
+});
+
+test('the session area map zooms with a two-finger pinch', async ({ page, context }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto('/?screen=AjkkL');
+  const image = page.getByTestId('area-map-image');
+  const width = (await image.boundingBox())!.width;
+  const pan = (await page.getByTestId('area-map-pan').boundingBox())!;
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 2 });
+  const touchPoints = (spread: number) => [
+    { id: 0, x: pan.x + pan.width / 2 - spread, y: pan.y + 60 },
+    { id: 1, x: pan.x + pan.width / 2 + spread, y: pan.y + 60 },
+  ];
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: touchPoints(20) });
+  for (const spread of [30, 40, 50, 60]) {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: touchPoints(spread) });
+  }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await expect.poll(async () => (await image.boundingBox())!.width).toBeGreaterThan(width);
+  await expect(page.getByRole('button', { name: 'Use this area' })).toBeInViewport({ ratio: 1 });
+});
+
 test('invalid session time can be corrected and its check-in saved', async ({ page }) => {
   await page.goto('/?screen=Iclfq');
   await page.getByLabel('Actual end', { exact: true }).fill('10:50');
@@ -132,13 +219,42 @@ test('facility search and filters are usable', async ({ page }) => {
   await expect(page.getByTestId('pen-AC41k')).toHaveCount(0);
 });
 
+test('the facility detail wraps the full sample address on a narrow screen', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto('/?screen=ccIJ9');
+  const address = page.getByTestId('pen-PnDeL');
+  await expect(address).toHaveText('Jl. Taman Raya 12, Kebayoran Baru, Jakarta Selatan');
+  expect(await address.evaluate(node => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return [...range.getClientRects()].every(line => line.left >= 0 && line.right <= 320);
+  })).toBe(true);
+  await expect(page.getByRole('button', { name: /Open in Maps/ })).toBeInViewport({ ratio: 1 });
+});
+
 test('Discover opens the selected article with its own sources', async ({ page }) => {
   await page.goto('/?screen=BIrEz');
   await page.getByRole('button', { name: 'Sun & UV', exact: true }).click();
   await expect(page.getByRole('button', { name: 'What PM2.5 actually measures', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Sun protection for a lunch walk', exact: true }).click();
   await expect(page.getByTestId('pen-YAlTh')).toHaveText('Sun protection for a lunch walk');
+  await expect(page.getByTestId('pen-gDpEm')).toHaveCount(0);
+  await expect(page.getByTestId('pen-ei78u')).toHaveCount(0);
   await expect(page.getByRole('button', { name: /WHO · The ultraviolet/ })).toBeAttached();
+  await page.goto('/?screen=oybqf');
+  await expect(page.getByTestId('pen-gDpEm')).toBeVisible();
+});
+
+test('widget examples wrap when needed instead of clipping the medium card', async ({ page }) => {
+  await page.goto('/?screen=dCbA4');
+  const small = page.getByTestId('pen-D8InUN');
+  const medium = page.getByTestId('pen-ngNeG');
+  await expect(medium).toBeInViewport({ ratio: 1 });
+  expect((await medium.boundingBox())!.y).toBe((await small.boundingBox())!.y);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await expect(medium).toBeInViewport({ ratio: 1 });
+  expect((await medium.boundingBox())!.y).toBeGreaterThan((await small.boundingBox())!.y);
+  await expect(page.getByText('09:41', { exact: true })).toBeInViewport({ ratio: 1 });
 });
 
 test('design images load and fill their intended frames', async ({ page }) => {
@@ -164,28 +280,32 @@ test('design images load and fill their intended frames', async ({ page }) => {
   }
 });
 
-test('all 81 screen states render and keep controls inside a narrow viewport', async ({ page }, info) => {
+for (const [width, height] of [[320, 568], [390, 844]]) {
+test(`all 81 screen states render and keep controls in bounds at ${width}×${height}`, async ({ page }, info) => {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.setViewportSize({ width: 320, height: 568 });
+  await page.setViewportSize({ width, height });
   for (const id of Object.keys(screens)) {
     await page.goto(`/?screen=${id}`);
     const screen = page.getByTestId('pen-screen');
     await screen.waitFor();
     const clipped = await screen.evaluate(root => {
-      const { left, right } = root.getBoundingClientRect();
-      return Array.from(root.querySelectorAll<HTMLElement>('input, button, [role="button"]'))
+      const { left, right, top, bottom } = root.getBoundingClientRect();
+      const tabs = new Set(['Home', 'Activities', 'Facilities', 'Discover', 'Profile']);
+      return Array.from(root.querySelectorAll<HTMLElement>('input, select, button, [role="button"]'))
         .filter(node => !node.closest('[inert], [aria-hidden="true"]') && node.getClientRects().length)
         .flatMap(node => {
           const box = node.getBoundingClientRect();
-          return box.width > 0 && (box.left < left - 1 || box.right > right + 1)
+          const isTab = tabs.has(node.getAttribute('aria-label') ?? '');
+          return box.width > 0 && (box.left < left - 1 || box.right > right + 1 || isTab && (box.top < top || box.bottom > bottom))
             ? [node.dataset.testid ?? node.getAttribute('aria-label') ?? node.textContent] : [];
         });
     });
-    expect.soft(clipped, `${id} has controls outside the visible width`).toEqual([]);
+    expect.soft(clipped, `${id} has clipped controls or bottom tabs`).toEqual([]);
     if (['I4T1y', 'W0LVzV', 'YHaku', 'BIrEz', 'KQ0mI', 'u4Bn5U'].includes(id)) {
       await page.screenshot({ path: info.outputPath(`${id}.png`) });
     }
   }
   expect(errors).toEqual([]);
 });
+}

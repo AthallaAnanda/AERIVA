@@ -13,7 +13,14 @@
           "locationWhenInUsePermission": "Izinkan Aeriva menggunakan lokasi saat aplikasi dibuka untuk memilih kota prakiraan."
         }
       ],
-      "expo-font"
+      "expo-font",
+      "expo-notifications",
+      ["react-native-android-widget", {
+        "widgets": [
+          { "name": "AerivaSmall", "label": "AERIVA · Small", "minWidth": "110dp", "minHeight": "110dp", "targetCellWidth": 2, "targetCellHeight": 2, "updatePeriodMillis": 1800000 },
+          { "name": "AerivaMedium", "label": "AERIVA · Medium", "minWidth": "220dp", "minHeight": "110dp", "targetCellWidth": 4, "targetCellHeight": 2, "updatePeriodMillis": 1800000 }
+        ]
+      }]
     ],
     "android": {
       "package": "com.aeriva.mobile"

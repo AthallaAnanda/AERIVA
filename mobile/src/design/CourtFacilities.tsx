@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { ApiError, courtSlotWindow, getFacilitySlots, getPublicFacilities, getPublicFacility, getSlotAssessment } from '../ApiService';
-import type { PublicFacility } from '../ApiService';
+import type { CourtSlot, PublicFacility } from '../ApiService';
 
 const disclaimer = 'Ketersediaan dari CourtSlot; bukan konfirmasi reservasi.';
 const wib = { timeZone: 'Asia/Jakarta' };
@@ -14,9 +14,9 @@ const readings: Record<string, string> = {
 };
 const slotLabels = { available: 'Tersedia', full: 'Penuh', closed: 'Ditutup' };
 type SessionProps = { token: string; signInAgain: () => void };
-type Slot = Awaited<ReturnType<typeof getFacilitySlots>>['slots'][number];
+type Slot = CourtSlot;
 
-function useLoad<T>(load: () => Promise<T>) {
+export function useLoad<T>(load: () => Promise<T>) {
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ data?: T; error?: ApiError }>({});
   useEffect(() => {
@@ -39,7 +39,7 @@ export function CourtButton({ label, onPress, disabled = false, accessibilityLab
   </Pressable>;
 }
 
-function RequestStatus({ error, loading, reload, signInAgain }: {
+export function RequestStatus({ error, loading, reload, signInAgain }: {
   error?: ApiError; loading: string; reload: () => void; signInAgain: () => void;
 }) {
   if (!error) return <View style={styles.loading}>
@@ -61,14 +61,14 @@ function facilityMeta(facility: PublicFacility) {
 }
 
 export function CourtFacilities({ token, signInAgain, selectFacility, openHealthcare }: SessionProps & {
-  selectFacility: (id: string) => void; openHealthcare: () => void;
+  selectFacility: (id: string) => void; openHealthcare?: () => void;
 }) {
   const load = useCallback(() => getPublicFacilities(token), [token]);
   const { data, error, reload } = useLoad(load);
   return <View style={styles.group}>
-    <Text accessibilityRole="header" style={styles.heading}>Fasilitas publik</Text>
+    <Text accessibilityRole="header" style={styles.heading}>{openHealthcare ? 'Fasilitas publik' : 'Pilih fasilitas CourtSlot'}</Text>
     <Text style={styles.secondary}>Lihat slot fasilitas dari CourtSlot dan cek prakiraan lingkungan sebelum berkunjung.</Text>
-    <CourtButton label="Referensi kesehatan (pratinjau)" onPress={openHealthcare} />
+    {openHealthcare && <CourtButton label="Referensi kesehatan (pratinjau)" onPress={openHealthcare} />}
     {!data ? <RequestStatus {...{ error, reload, signInAgain }} loading="Memuat fasilitas CourtSlot…" /> : <>
       {data.items.length === 0 && <Text style={styles.body}>Belum ada fasilitas publik di katalog CourtSlot.</Text>}
       {data.items.map(facility => <Pressable key={facility.id} accessibilityRole="button" accessibilityLabel={facility.name}
@@ -83,8 +83,8 @@ export function CourtFacilities({ token, signInAgain, selectFacility, openHealth
   </View>;
 }
 
-export function CourtFacilityDetail({ id, token, signInAgain, back, top, bottom }: SessionProps & {
-  id: string; back: () => void; top: number; bottom: number;
+export function CourtFacilityDetail({ id, token, signInAgain, back, top, bottom, selectVisitSlot }: SessionProps & {
+  id: string; back: () => void; top: number; bottom: number; selectVisitSlot?: (slot: Slot) => void;
 }) {
   const load = useCallback(() => getPublicFacility(token, id), [token, id]);
   const { data, error, reload } = useLoad(load);
@@ -105,17 +105,17 @@ export function CourtFacilityDetail({ id, token, signInAgain, back, top, bottom 
         <CourtButton label="Hari sebelumnya" disabled={day === 0} onPress={() => setDay(d => d - 1)} />
         <CourtButton label="Hari berikutnya" disabled={day === 13} onPress={() => setDay(d => d + 1)} />
       </View>
-      <Slots key={range.start} facility={data} {...{ token, signInAgain }} start={range.start} end={range.end} />
+      <Slots key={range.start} facility={data} {...{ token, signInAgain, selectVisitSlot }} start={range.start} end={range.end} />
     </>}
   </ScrollView>;
 }
 
-function formatRange(start: string, end: string) {
+export function formatRange(start: string, end: string) {
   return `${time.format(new Date(start))}–${time.format(new Date(end))} WIB`;
 }
 
-function Slots({ facility, token, signInAgain, start, end }: SessionProps & {
-  facility: PublicFacility; start: string; end: string;
+function Slots({ facility, token, signInAgain, start, end, selectVisitSlot }: SessionProps & {
+  facility: PublicFacility; start: string; end: string; selectVisitSlot?: (slot: Slot) => void;
 }) {
   const load = useCallback(() => getFacilitySlots(token, facility.id, { start, end }), [token, facility.id, start, end]);
   const { data, error, reload } = useLoad(load);
@@ -132,9 +132,11 @@ function Slots({ facility, token, signInAgain, start, end }: SessionProps & {
         <Text style={styles.title}>{range}</Text>
         <Text style={styles.body}>{elapsed ? 'Sudah lewat' : slotLabels[slot.status]}</Text>
         {!elapsed && slot.status === 'available' && slot.remaining !== null && <Text style={styles.secondary}>Sisa kapasitas: {slot.remaining}</Text>}
-        {!elapsed && slot.status === 'available' && facility.location && (slot === selected
-          ? <SlotConditions {...{ token, signInAgain, slot }} point={facility.location} />
-          : <CourtButton label="Cek kondisi slot" accessibilityLabel={`Cek kondisi slot ${range}`} onPress={() => select(slot)} />)}
+        {!elapsed && slot.status === 'available' && (selectVisitSlot
+          ? <CourtButton label="Pilih slot kunjungan" accessibilityLabel={`Pilih slot kunjungan ${range}`} onPress={() => selectVisitSlot(slot)} />
+          : facility.location && (slot === selected
+            ? <SlotConditions {...{ token, signInAgain, slot }} point={facility.location} />
+            : <CourtButton label="Cek kondisi slot" accessibilityLabel={`Cek kondisi slot ${range}`} onPress={() => select(slot)} />))}
       </View>;
     })}
     <CourtButton label="Muat ulang slot" onPress={() => { select(undefined); reload(); }} />
@@ -149,21 +151,29 @@ function SlotConditions({ token, signInAgain, slot, point }: SessionProps & {
   return <View style={styles.group}>
     <Text accessibilityRole="header" style={styles.title}>Prakiraan AERIVA</Text>
     {!data ? <RequestStatus {...{ error, reload, signInAgain }} loading="Mengecek kondisi lingkungan slot…" /> : <>
-      <Text style={styles.secondary}>Open-Meteo · dibuat {stamp.format(new Date(data.generatedAt))} WIB</Text>
-      {(data.partial || data.periods.length === 0) && <Text style={styles.body}>Data prakiraan untuk slot ini belum lengkap.</Text>}
-      {data.periods.map(period => <View key={period.start} style={styles.group}>
-        <Text accessibilityLiveRegion="polite" style={styles.body}>{formatRange(period.start, period.end)} · {period.caution ?? 'Tingkat kewaspadaan belum tersedia'}</Text>
-        {period.readings.map(reading => <Text key={reading.label} style={styles.secondary}>
-          {readings[reading.label]}: {reading.value === null ? 'Tidak tersedia' : `${reading.value}${reading.unit ? ` ${reading.unit}` : ''}`}
-        </Text>)}
-      </View>)}
-      <Text style={styles.secondary}>Prakiraan membantu perencanaan, bukan jaminan keamanan.</Text>
+      <AssessmentReadings data={data} partialMessage="Data prakiraan untuk slot ini belum lengkap." />
       <CourtButton label="Perbarui prakiraan slot" onPress={reload} />
     </>}
   </View>;
 }
 
-const styles = StyleSheet.create({
+export function AssessmentReadings({ data, partialMessage = 'Data prakiraan belum lengkap.' }: {
+  data: Awaited<ReturnType<typeof getSlotAssessment>>; partialMessage?: string;
+}) {
+  return <>
+    <Text style={styles.secondary}>Open-Meteo · dibuat {stamp.format(new Date(data.generatedAt))} WIB</Text>
+    {(data.partial || data.periods.length === 0) && <Text style={styles.body}>{partialMessage}</Text>}
+    {data.periods.map(period => <View key={period.start} style={styles.group}>
+      <Text accessibilityLiveRegion="polite" style={styles.body}>{formatRange(period.start, period.end)} · {period.caution ?? 'Tingkat kewaspadaan belum tersedia'}</Text>
+      {period.readings.map(reading => <Text key={reading.label} style={styles.secondary}>
+        {readings[reading.label]}: {reading.value === null ? 'Tidak tersedia' : `${reading.value}${reading.unit ? ` ${reading.unit}` : ''}`}
+      </Text>)}
+    </View>)}
+    <Text style={styles.secondary}>Prakiraan membantu perencanaan, bukan jaminan keamanan.</Text>
+  </>;
+}
+
+export const styles = StyleSheet.create({
   detail: { paddingHorizontal: 20, gap: 16 },
   group: { gap: 12, width: '100%' },
   card: { gap: 8, padding: 16, borderWidth: 1, borderColor: '#38383A', borderRadius: 20, backgroundColor: '#1C1C1E' },
