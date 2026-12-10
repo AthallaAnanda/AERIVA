@@ -9,12 +9,12 @@ import httpx
 from fastapi import Depends, Query
 from pydantic import BaseModel, EmailStr
 
-from .accounts import RESET_SCHEMA, install_account_routes, smtp_sender
+from .accounts import RESET_SCHEMA, install_account_routes, install_signup_routes, smtp_sender, smtp_signup_sender
 from .bmkg import BMKG
 from .environment import ActivityTimeRecommendation, Assessment, ForecastPeriod, GeoPoint, assess, recommend
 from .forecast import OpenMeteo
 from .planning import PlanningData, to_planning_slot
-from .platform import Database, Error, ISODateTime, Register, platform, window
+from .platform import CORE_ISSUER, Database, Error, ISODateTime, Register, platform, window
 
 Lat = Annotated[float, Query(ge=-90, le=90)]
 Lon = Annotated[float, Query(ge=-180, le=180)]
@@ -24,6 +24,10 @@ class Account(BaseModel):
     id: int
     name: str
     email: EmailStr
+
+
+class AccountProfile(Account):
+    recording_id: str
 
 
 class Session(BaseModel):
@@ -62,9 +66,9 @@ ACCOUNT_VALIDATION = {400: INVALID, 413: documented_error("INVALID_REQUEST", "Bo
                       "4XX": documented_error("HTTP_ERROR", "Request tidak dapat diproses.")}
 
 
-def create_app(forecast=None, clock=lambda: datetime.now(UTC), warning_provider=None, recovery_sender=None):
+def create_app(forecast=None, clock=lambda: datetime.now(UTC), warning_provider=None, recovery_sender=None, signup_sender=None):
     db = Database(environ.get("DATABASE_PATH", "./data/service.sqlite"))
-    app, _, user, login, member_or_partner = platform("AERIVA Core API", db)
+    app, _, user, login, member_or_partner = platform(CORE_ISSUER, db)
 
     @asynccontextmanager
     async def lifespan(_):
@@ -100,20 +104,21 @@ def create_app(forecast=None, clock=lambda: datetime.now(UTC), warning_provider=
         429: RATE_LIMITED, 503: UNAVAILABLE,
     })(login)
 
-    @app.get("/api/v1/auth/me", response_model=Account, tags=["Akun"], responses={
+    @app.get("/api/v1/auth/me", response_model=AccountProfile, tags=["Akun"], responses={
         401: documented_error("INVALID_TOKEN", "Bearer token tidak valid.",
                               {"WWW-Authenticate": {"schema": {"type": "string"}, "example": "Bearer"}}),
         429: RATE_LIMITED, 503: UNAVAILABLE,
     })
     def me(account=Depends(user)):
         with db.transaction() as conn:
-            row = conn.execute("SELECT id,name,email FROM account WHERE id=? AND session_key IS ?",
+            row = conn.execute("SELECT id,name,email,recording_id FROM account WHERE id=? AND session_key IS ?",
                                (account["id"], account["session_key"])).fetchone()
         if not row:
             raise Error(401, "INVALID_TOKEN", "Bearer token tidak valid.", {"WWW-Authenticate": "Bearer"})
         return dict(row)
 
     install_account_routes(app, db, user, Account, recovery_sender or smtp_sender(environ))
+    install_signup_routes(app, db, Account, signup_sender or smtp_signup_sender(environ), environ["JWT_SECRET"], clock)
 
     def check_data_account(conn, account):
         if not conn.execute("SELECT 1 FROM account WHERE id=? AND session_key IS ?",

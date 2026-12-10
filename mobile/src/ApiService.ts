@@ -1,4 +1,5 @@
 import type { City } from './domain';
+import type { AirCell, AirReading } from './pivot/routeAir';
 
 const dev = typeof __DEV__ !== 'undefined' && __DEV__;
 export const demoMode = dev && process.env.EXPO_PUBLIC_USE_MOCKS === '1';
@@ -12,7 +13,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request(base: string, path: string, options: { token?: string; body?: object; method?: 'PATCH' | 'DELETE' } = {}): Promise<unknown> {
+async function request(base: string, path: string, options: { token?: string; body?: object; method?: 'PATCH' | 'DELETE' | 'PUT' } = {}): Promise<unknown> {
   let url: URL;
   try {
     url = new URL(base);
@@ -66,6 +67,13 @@ async function request(base: string, path: string, options: { token?: string; bo
 const core = () => process.env.EXPO_PUBLIC_AERIVA_BASE_URL || 'https://apayapapaya.stei.site';
 const integrator = () => process.env.EXPO_PUBLIC_INTEGRATION_URL || '';
 export const hasIntegrationUrl = Boolean(integrator());
+const activityService = () => process.env.EXPO_PUBLIC_ACTIVITY_URL || '';
+export const hasRouteAirUrl = Boolean(activityService());
+export const communityPreview = dev && process.env.EXPO_PUBLIC_COMMUNITY_PREVIEW === '1' && Boolean(activityService());
+export function communityRequest(token: string, path: string, options: { method?: 'PUT' | 'DELETE'; body?: object } = {}) {
+  if (!communityPreview) throw new ApiError(503, 'Community is not enabled in this build.');
+  return request(activityService(), `/api/v1/community${path}`, { ...options, token });
+}
 const object = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
@@ -87,7 +95,7 @@ function authValidationMessage(error: unknown, registering: boolean) {
 const isInstant = (value: unknown): value is string =>
   typeof value === 'string' && /(?:Z|[+-]\d{2}:\d{2})$/i.test(value) && Number.isFinite(Date.parse(value));
 
-export type UserSession = { token: string; expiresAt: number; name: string; email: string };
+export type UserSession = { token: string; expiresAt: number; name: string; email: string; accountId?: number; recordingOwner?: string };
 export async function authenticate(email: string, password: string, name?: string): Promise<UserSession> {
   if (name !== undefined) await request(core(), '/api/v1/auth/register', { body: { name, email, password } });
   let data: Record<string, unknown>;
@@ -106,7 +114,25 @@ export async function authenticate(email: string, password: string, name?: strin
   if (typeof user.name !== 'string' || typeof user.email !== 'string') {
     throw new ApiError(502, 'The server did not return your profile.');
   }
-  return { token, expiresAt, name: user.name, email: user.email };
+  return { token, expiresAt, name: user.name, email: user.email,
+    ...(typeof user.id === 'number' && Number.isSafeInteger(user.id) && user.id > 0 ? { accountId: user.id } : {}),
+    ...(typeof user.recording_id === 'string' && /^[a-f0-9]{64}$/.test(user.recording_id) ? { recordingOwner: user.recording_id } : {}) };
+}
+
+export async function requestRegistrationCode(email: string) {
+  await request(core(), '/api/v1/auth/registration-code', { body: { email } });
+}
+
+export async function verifyRegistrationCode(email: string, code: string) {
+  const data = object(await request(core(), '/api/v1/auth/registration-code/verify', { body: { email, code } }));
+  if (typeof data.verification_token !== 'string' || !/^[\w-]{43}$/.test(data.verification_token)) {
+    throw new ApiError(502, 'The server did not return email verification.');
+  }
+  return data.verification_token;
+}
+
+export async function registerVerified(email: string, name: string, password: string, verification_token: string) {
+  await request(core(), '/api/v1/auth/register-verified', { body: { email, name, password, verification_token } });
 }
 
 export async function requestPasswordReset(email: string) {
@@ -138,6 +164,7 @@ export const referenceAreas: Readonly<Record<string, Point>> = {
   'Kebayoran Baru, Jakarta Selatan': { lat: -6.2447, lon: 106.8000 },
   'Bandung, Coblong': { lat: -6.8850, lon: 107.6131 },
   'Jakarta Pusat, Gambir': { lat: -6.1766, lon: 106.8306 },
+  'Gelora Bung Karno, Jakarta Pusat': { lat: -6.2186, lon: 106.8024 },
   'Kebayoran Lama, Jakarta Selatan': { lat: -6.2444, lon: 106.7764 },
   'Mampang Prapatan, Jakarta Selatan': { lat: -6.252, lon: 106.824 },
   'Setiabudi, Jakarta Selatan': { lat: -6.221, lon: 106.830 },
@@ -204,6 +231,23 @@ const forecastFields = { air: 'us_aqi', heat: 'apparent_temperature', uv: 'uv_in
   rain: 'rain_amount', rainChance: 'precipitation_probability', pm25: 'pm2_5' } as const;
 export type ForecastValues = Record<keyof typeof forecastFields, number | null>;
 export const forecastDay = (offset: number, now = Date.now()) => courtSlotWindow(offset, now).start;
+
+export async function getRouteAir(token: string, cells: readonly AirCell[]) {
+  const query = cells.map(({ row, col, at }) => ({ row, col, at }));
+  const result = object(await request(activityService(), '/api/v1/route-air', { token, body: { cells: query } }));
+  if (result.source !== 'cams_global' || result.resolution_hours !== 3 || !isInstant(result.checked_at) || !Array.isArray(result.readings)) {
+    throw new ApiError(502, 'The model response could not be verified.');
+  }
+  const key = ({ at, row, col }: AirCell) => `${at}:${row}:${col}`;
+  const requested = new Set(cells.map(key));
+  const readings = result.readings.flatMap((value): AirReading[] => {
+    const { at, row, col, aq, pm25 } = object(value);
+    if (typeof at !== 'number' || typeof row !== 'number' || typeof col !== 'number' || !requested.delete(key({ at, row, col }))) return [];
+    const valid = (n: unknown, cap: number) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= cap ? n : null;
+    return [{ row, col, at, aq: valid(aq, 1000), pm25: valid(pm25, 5000) }];
+  });
+  return { readings, checkedAt: result.checked_at };
+}
 
 export async function getLiveOutlook(token: string, place: string | Point, day: string, now = Date.now()): Promise<LiveOutlookData> {
   const point = typeof place === 'string' ? (Object.hasOwn(referenceAreas, place) ? referenceAreas[place] : undefined) : place;
@@ -355,6 +399,7 @@ export async function getSlotAssessment(token: string, { lat, lon }: Point, { st
   try {
     data = object(await request(core(), `/api/v1/environment/assessment?${query}`, { token }));
   } catch (error) {
+    if (error instanceof ApiError && error.status === 401) throw error;
     throw serviceFailure('AERIVA', error instanceof ApiError ? error.status : 502);
   }
   return parseAssessment(data, { start, end });

@@ -10,20 +10,62 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "Izinkan Aeriva menggunakan lokasi saat aplikasi dibuka untuk memilih kota prakiraan."
+          "locationWhenInUsePermission": "Izinkan AERIVA memilih lokasi prakiraan atau merekam rute saat Anda memulai olahraga.",
+          "locationAlwaysAndWhenInUsePermission": "Izinkan AERIVA meneruskan rekaman olahraga yang Anda mulai saat layar terkunci.",
+          "isIosBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
         }
       ],
       "expo-font",
       "expo-notifications",
-      ["react-native-android-widget", {
-        "widgets": [
-          { "name": "AerivaSmall", "label": "AERIVA · Small", "minWidth": "110dp", "minHeight": "110dp", "targetCellWidth": 2, "targetCellHeight": 2, "updatePeriodMillis": 1800000 },
-          { "name": "AerivaMedium", "label": "AERIVA · Medium", "minWidth": "220dp", "minHeight": "110dp", "targetCellWidth": 4, "targetCellHeight": 2, "updatePeriodMillis": 1800000 }
-        ]
-      }]
+      [
+        "react-native-android-widget",
+        {
+          "widgets": [
+            {
+              "name": "AerivaSmall",
+              "label": "AERIVA · Small",
+              "minWidth": "110dp",
+              "minHeight": "110dp",
+              "targetCellWidth": 2,
+              "targetCellHeight": 2,
+              "updatePeriodMillis": 1800000
+            },
+            {
+              "name": "AerivaMedium",
+              "label": "AERIVA · Medium",
+              "minWidth": "220dp",
+              "minHeight": "110dp",
+              "targetCellWidth": 4,
+              "targetCellHeight": 2,
+              "updatePeriodMillis": 1800000
+            }
+          ]
+        }
+      ],
+      [
+        "expo-sqlite",
+        {
+          "useSQLCipher": true
+        }
+      ],
+      "expo-secure-store",
+      "expo-sharing",
+      [
+        "react-native-ble-plx",
+        {
+          "isBackgroundEnabled": false,
+          "neverForLocation": true,
+          "bluetoothAlwaysPermission": "Izinkan AERIVA membaca denyut jantung dari sensor Bluetooth yang Anda pilih saat latihan."
+        }
+      ]
     ],
     "android": {
-      "package": "com.aeriva.mobile"
+      "package": "com.aeriva.mobile",
+      "allowBackup": false
+    },
+    "ios": {
+      "bundleIdentifier": "com.aeriva.mobile"
     }
   }
 }

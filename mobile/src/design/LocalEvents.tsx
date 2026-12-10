@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ScrollView, Text, View } from 'react-native';
+import { ScrollView, Text, TextInput, View } from 'react-native';
 import { getEventOutlook, getLocalEvent, getLocalEvents, getVisitPreview, referenceAreas } from '../ApiService';
 import type { CourtSlot, LocalEvent } from '../ApiService';
 import { localDay } from '../domain';
@@ -23,15 +23,33 @@ function Page({ back, top, bottom, label, children }: Pick<PageProps, 'back' | '
   </ScrollView>;
 }
 
-export function LocalEvents({ token, signInAgain, select, ...page }: PageProps & { select: (id: number) => void }) {
+export function LocalEvents({ token, signInAgain, select, independent, ...page }: PageProps & {
+  select: (id: number) => void; independent?: boolean;
+}) {
   const load = useCallback(() => getLocalEvents(token), [token]);
   const { data, error, reload } = useLoad(load);
-  return <Page {...page} label="Kembali ke Discover">
+  const [query, setQuery] = useState('');
+  const [category, setCategory] = useState('');
+  const term = query.toLowerCase().trim();
+  const categories = [...new Set(data?.flatMap(event => event.category ? [event.category] : []) ?? [])].sort();
+  const matches = data?.filter(event => (!category || category === event.category) &&
+    [event.title, event.category, event.location].some(value => value.toLowerCase().includes(term)));
+  return <Page {...page} label={independent ? 'Kembali ke Explore' : 'Kembali ke Discover'}>
     <Text accessibilityRole="header" style={styles.heading}>Acara LocalLoop</Text>
     <Text style={styles.secondary}>Cari acara publik dan cek prakiraan AERIVA sebelum berangkat.</Text>
     {!data ? <RequestStatus {...{ error, reload, signInAgain }} loading="Memuat acara LocalLoop…" /> : <>
       {!data.length && <Text style={styles.body}>Belum ada acara publik di LocalLoop.</Text>}
-      {data.map(event => <View key={event.id} style={styles.card}>
+      {independent && !!data.length && <>
+        <TextInput accessibilityLabel="Cari acara" placeholder="Cari acara" placeholderTextColor="#A1A1A6"
+          value={query} onChangeText={setQuery} style={[styles.card, styles.body, { minHeight: 48 }]} />
+        {!!categories.length && <View style={styles.days}>
+          <CourtButton label={category ? 'Semua kategori' : 'Semua kategori · dipilih'} onPress={() => setCategory('')} />
+          {categories.map(value => <CourtButton key={value} label={category === value ? `${value} · dipilih` : value}
+            onPress={() => setCategory(value)} />)}
+        </View>}
+        {!matches?.length && <Text style={styles.body}>Tidak ada acara yang cocok.</Text>}
+      </>}
+      {matches?.map(event => <View key={event.id} style={styles.card}>
         <Text style={styles.title}>{event.title}</Text>
         <Text style={styles.secondary}>{eventTime(event)}</Text>
         <CourtButton label="Lihat detail acara" accessibilityLabel={`Lihat acara ${event.title}`} onPress={() => select(event.id)} />
@@ -41,8 +59,9 @@ export function LocalEvents({ token, signInAgain, select, ...page }: PageProps &
   </Page>;
 }
 
-export function LocalEventDetail({ id, token, signInAgain, planVisit, chooseArea, ...page }: PageProps & {
-  id: number; planVisit: () => void; chooseArea: (pick: (area: string) => void) => void;
+export function LocalEventDetail({ id, token, signInAgain, planVisit, chooseArea, target, ...page }: PageProps & {
+  id: number; planVisit?: () => void; chooseArea: (pick: (area: string) => void) => void;
+  target?: { saved: boolean; toggle: (event: LocalEvent) => void; error?: string };
 }) {
   const load = useCallback(() => getLocalEvent(token, id), [token, id]);
   const { data: event, error, reload } = useLoad(load);
@@ -58,6 +77,11 @@ export function LocalEventDetail({ id, token, signInAgain, planVisit, chooseArea
         <Text style={styles.secondary}>{event.format === 'online' ? 'Acara online' : event.location || 'Lokasi belum tersedia'}</Text>
         {!!event.description && <Text style={styles.body}>{event.description}</Text>}
       </View>
+      {target && (target.saved || (event.time && Date.parse(event.time.end) > Date.now())) && <>
+        <CourtButton label={target.saved ? 'Hapus dari kalender latihan' : 'Simpan ke kalender latihan'} onPress={() => target.toggle(event)} />
+        <Text style={styles.secondary}>Disimpan di perangkat ini. Bukan pendaftaran acara.</Text>
+        {!!target.error && <Text accessibilityRole="alert" style={styles.body}>{target.error}</Text>}
+      </>}
       {canCheck ? <>
         {!showOutlook ? <CourtButton label="Lihat outlook lingkungan" onPress={() => setShowOutlook(true)} /> : <>
           <Text accessibilityRole="header" style={styles.title}>Outlook acara · AERIVA</Text>
@@ -71,7 +95,7 @@ export function LocalEventDetail({ id, token, signInAgain, planVisit, chooseArea
             onPress={() => chooseArea(setArea)} />
           {event.point && !!area && <CourtButton label="Gunakan koordinat acara" onPress={() => setArea('')} />}
         </>}
-        <CourtButton label="Buat rencana kunjungan" onPress={planVisit} />
+        {planVisit && <CourtButton label="Buat rencana kunjungan" onPress={planVisit} />}
       </> : <Text style={styles.secondary}>{event.format === 'online'
         ? 'Outlook lokasi dan rencana kunjungan tidak berlaku untuk acara online.'
         : 'Outlook dan rencana kunjungan memerlukan acara tatap muka dengan jadwal yang belum berakhir.'}</Text>}

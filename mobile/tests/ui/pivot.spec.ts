@@ -1,0 +1,319 @@
+import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
+
+async function signIn(page: Page, savedPreferences = true) {
+  const email = 'pivot@example.org';
+  if (savedPreferences) await page.addInitScript(email => {
+    window.localStorage.setItem('aeriva:profile:v1', JSON.stringify({ email, profiles: {
+      [email]: { name: 'Pivot Tester', preferences: { city: 'Jakarta', area: 'Jakarta Pusat, Gambir', activity: 'Lari', sensitivity: [] }, sessions: [] },
+    } }));
+  }, email);
+  await page.route('**/api/v1/auth/login', route => route.fulfill({ json: { access_token: 'test-only', expires_in: 3600 } }));
+  await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { id: 123, email, name: 'Pivot Tester' } }));
+  await page.route('**/api/v1/environment/planning-data?*', route => route.fulfill({ status: 503, json: {} }));
+  await page.route('**/api/events', route => route.fulfill({ json: { status: 'available', data: { items: [] } } }));
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Log in', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Log in to AERIVA' })).toBeVisible();
+  await page.getByLabel('Email address', { exact: true }).fill(email);
+  await page.getByLabel('Password', { exact: true }).fill('test-password');
+  await page.getByRole('button', { name: 'Log in', exact: true }).click();
+}
+
+for (const width of [320, 390, 430]) {
+  test(`pivot keeps the Record entry and independent tabs usable at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 780 });
+    await signIn(page);
+    const record = page.getByRole('button', { name: 'Prepare to record an activity', exact: true });
+    await expect(record).toBeVisible();
+    await page.getByRole('button', { name: 'Open air quality forecast' }).click();
+    await expect(page.getByRole('heading', { name: 'Weather & air' })).toBeVisible();
+    await expect(page.getByText('— US AQI', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Go back' }).click();
+    await record.click();
+    await expect(page.getByRole('heading', { name: 'Prepare to record' })).toBeVisible();
+    await expect(page.getByText('Opening this screen does not start recording.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Start GPS recording' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Choose a sport' }).click();
+    await page.getByRole('button', { name: 'Cycling', exact: true }).click();
+    await expect(page.getByRole('radio', { name: 'Cycling', exact: true })).toBeChecked();
+    await page.getByRole('button', { name: 'Go back' }).click();
+    await page.getByRole('tab', { name: 'Explore' }).click();
+    await page.getByRole('button', { name: 'Races & events' }).click();
+    await expect(page.getByRole('heading', { name: 'Acara LocalLoop' })).toBeVisible();
+  });
+}
+
+test('creates, edits, and removes a plan even when forecast is unavailable', async ({ page }) => {
+  await signIn(page);
+  await page.getByRole('button', { name: 'Open air quality forecast' }).click();
+  await page.getByRole('button', { name: /^Forecast / }).nth(1).click();
+  await page.getByRole('button', { name: 'Plan an activity' }).click();
+  const title = page.getByLabel('Plan title', { exact: true });
+  await title.fill('Evening ride');
+  await page.getByLabel('Start time (HH:mm)', { exact: true }).fill('23:45');
+  await page.getByLabel('Alternative start time (HH:mm)', { exact: true }).fill('20:00');
+  await page.getByRole('button', { name: 'Compare start times' }).click();
+  await expect(page.getByText('Both different times need complete forecasts to compare.')).toBeVisible();
+  await expect(page.getByText('23:45–00:15 (+1 day)')).toBeVisible();
+  await page.getByRole('button', { name: 'Choose planned area' }).click();
+  await page.getByRole('button', { name: 'Bandung, Coblong' }).click();
+  await page.getByRole('button', { name: 'Save plan', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Evening ride' })).toBeVisible();
+  await expect(page.getByText(/23:45.*Bandung, Coblong/)).toBeVisible();
+  await page.getByRole('button', { name: 'Evening ride' }).click();
+  await title.fill('Late ride');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await page.getByRole('button', { name: 'Late ride' }).click();
+  await page.getByRole('button', { name: 'Delete plan…' }).click();
+  await page.getByRole('button', { name: 'Delete plan', exact: true }).click();
+  await expect(page.getByText('No plans for this period.')).toBeVisible();
+});
+
+test('verified signup handles incorrect codes and sends only the server-issued ticket with account details', async ({ page }) => {
+  const address = 'signup@example.org';
+  const bodies: unknown[] = [];
+  await page.route('**/api/v1/auth/registration-code', route => {
+    bodies.push(route.request().postDataJSON());
+    return route.fulfill({ status: 202, json: { status: 'accepted' } });
+  });
+  await page.route('**/api/v1/auth/registration-code/verify', route => {
+    const payload = route.request().postDataJSON();
+    bodies.push(payload);
+    return payload.code === '000042' ? route.fulfill({ json: { verification_token: 't'.repeat(43) } })
+      : route.fulfill({ status: 400, json: {} });
+  });
+  await page.route('**/api/v1/auth/register-verified', route => {
+    bodies.push(route.request().postDataJSON());
+    return route.fulfill({ status: 201, json: {} });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Sign up', exact: true }).click();
+  await page.getByLabel('Email address', { exact: true }).fill(address);
+  await page.getByRole('button', { name: 'Sign up', exact: true }).click();
+  await page.getByLabel('Verification code', { exact: true }).fill('123456');
+  await page.getByRole('button', { name: 'Verify code', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('Code is incorrect or expired.');
+  await page.getByLabel('Verification code', { exact: true }).fill('000042');
+  await page.getByRole('button', { name: 'Verify code', exact: true }).click();
+  await page.getByLabel('Name', { exact: true }).fill('Signup Tester');
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Choose a password' })).toBeVisible();
+  await page.getByLabel('Password', { exact: true }).fill('a-new-test-password');
+  await page.getByLabel('Confirm password', { exact: true }).fill('a-new-test-password');
+  await page.getByRole('button', { name: 'Create account', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Log in to AERIVA' })).toBeVisible();
+  await expect(page.getByText('Account created. Log in with the password you just created.')).toBeVisible();
+  expect(bodies).toEqual([{ email: address }, { email: address, code: '123456' }, { email: address, code: '000042' },
+    { email: address, name: 'Signup Tester', password: 'a-new-test-password', verification_token: 't'.repeat(43) }]);
+});
+
+test('cold start and first login use the prototype onboarding without reading a cold navigation ref', async ({ page }) => {
+  const navigationErrors: string[] = [];
+  page.on('console', message => {
+    if (message.type() === 'error' && message.text().includes("navigation' object hasn't been initialized")) {
+      navigationErrors.push(message.text());
+    }
+  });
+  await signIn(page, false);
+  await expect(page.getByRole('heading', { name: 'Where do you want to check conditions?' })).toBeVisible();
+  await page.getByLabel('Search cities or districts').fill('coblong');
+  await page.getByRole('radio', { name: 'Bandung, Coblong' }).click();
+  await page.getByRole('button', { name: 'Use Bandung, Coblong' }).click();
+  await page.getByRole('checkbox', { name: 'Air quality' }).click();
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'Cycling', exact: true }).click();
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Your activities are private by default' })).toBeVisible();
+  await page.getByRole('button', { name: 'Continue with these settings' }).click();
+  await expect(page.getByRole('heading', { name: 'Welcome, Pivot!' })).toBeVisible();
+  await page.getByRole('button', { name: 'Open Home' }).click();
+  await expect(page.getByRole('button', { name: 'Prepare to record an activity' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Search locations. Current area: Bandung, Coblong' })).toBeVisible();
+  expect(navigationErrors).toEqual([]);
+});
+
+test('an older Core never advances signup to a fake OTP and still offers real login', async ({ page }) => {
+  await page.route('**/api/v1/auth/registration-code', route => route.fulfill({ status: 404, json: {} }));
+  await page.route('**/api/v1/auth/register', () => { throw new Error('Signup must not fall back to unverified registration.'); });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Sign up', exact: true }).click();
+  await page.getByLabel('Email address').fill('qa@example.org');
+  await page.getByRole('button', { name: 'Sign up', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('Email verification is unavailable on this server.');
+  await expect(page.getByLabel('Verification code', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Already have an account? Log in' }).click();
+  await expect(page.getByRole('heading', { name: 'Log in to AERIVA' })).toBeVisible();
+});
+
+test('filters published events and keeps saved LocalLoop targets separate from activity plans', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-10T00:00:00Z'));
+  await signIn(page);
+  const race = { id: 7, title: 'Bandung Race', status: 'published', category: 'Running', event_format: 'in_person',
+    starts_at: '2026-12-11T01:00:00Z', ends_at: '2026-12-11T02:00:00Z', location: 'Bandung' };
+  const clinic = { ...race, id: 8, title: 'Bike Clinic', category: 'Cycling' };
+  await page.route('**/api/events', route => route.fulfill({ json: { status: 'available', data: { items: [race, clinic] } } }));
+  await page.route('**/api/events/7', route => route.fulfill({ json: { status: 'available', data: race } }));
+  await page.getByRole('tab', { name: 'Explore' }).click();
+  await page.getByRole('button', { name: 'Races & events' }).click();
+  await expect(page.getByText('Bike Clinic', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Running', exact: true }).click();
+  await expect(page.getByText('Bike Clinic', { exact: true })).toHaveCount(0);
+  await page.getByRole('textbox', { name: 'Cari acara' }).fill('unknown');
+  await expect(page.getByText('Tidak ada acara yang cocok.')).toBeVisible();
+  await page.getByRole('textbox', { name: 'Cari acara' }).fill('bandung');
+  await page.getByRole('button', { name: 'Lihat acara Bandung Race' }).click();
+  await expect(page.getByRole('button', { name: 'Buat rencana kunjungan' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Simpan ke kalender latihan' }).click();
+  await expect(page.getByRole('button', { name: 'Hapus dari kalender latihan' })).toBeVisible();
+  await page.getByRole('button', { name: 'Kembali ke acara LocalLoop' }).click();
+  await page.getByRole('button', { name: 'Kembali ke Explore' }).click();
+  await page.getByRole('tab', { name: 'Activity' }).click();
+  await page.getByRole('button', { name: 'Training calendar' }).click();
+  await page.getByRole('button', { name: 'Show 7-day calendar' }).click();
+  await expect(page.getByRole('button', { name: 'Bandung Race' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Prepare to record plan' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Remove event from calendar' }).click();
+  await expect(page.getByRole('button', { name: 'Bandung Race' })).toHaveCount(0);
+});
+
+test('CourtSlot marks old availability as unconfirmed but assesses the exact selected place and time', async ({ page }) => {
+  const now = '2026-12-10T00:00:00Z';
+  await page.clock.setFixedTime(new Date(now));
+  await signIn(page);
+  const start = '2026-12-10T01:00:00Z', end = '2026-12-10T02:00:00Z';
+  const park = { id: 'park', name: 'Test park', type: 'park', address: 'Bandung', status: 'open', location: { lat: -6.91, lon: 107.61 } };
+  await page.route('**/api/facilities?*', route => route.fulfill({ json: { status: 'available', data: { items: [park] } } }));
+  await page.route('**/api/facilities/park', route => route.fulfill({ json: { status: 'available', data: park } }));
+  let requests = 0;
+  await page.route('**/api/facilities/park/availability?*', route => route.fulfill({ json: { status: 'available', data: {
+    facility_id: 'park', updated_at: ++requests === 1 ? '2026-12-09T23:45:00Z' : now,
+    slots: [{ start, end, unit_id: 'unit-1', status: 'available', remaining_capacity: 3 }],
+  } } }));
+  await page.route('**/api/v1/environment/assessment?*', route => {
+    expect(Object.fromEntries(new URL(route.request().url()).searchParams)).toEqual({ lat: '-6.91', lon: '107.61', start, end });
+    return route.fulfill({ json: { generated_at: now, data_status: 'partial', periods: [{ start, end,
+      indicators: [{ type: 'us_aqi', status: 'available', value: 42 }] }] } });
+  });
+  await page.getByRole('tab', { name: 'Explore' }).click();
+  await page.getByRole('button', { name: 'Public facilities', exact: true }).click();
+  await page.getByRole('button', { name: 'Test park' }).click();
+  await expect(page.getByText('Status belum terkonfirmasi', { exact: true })).toBeVisible();
+  await expect(page.getByText('Sisa kapasitas: 3')).toHaveCount(0);
+  await page.getByRole('button', { name: /^Cek prakiraan untuk waktu ini/ }).click();
+  await expect(page.getByText('Kualitas udara (US AQI): 42')).toBeVisible();
+  await page.getByRole('button', { name: 'Muat ulang slot' }).click();
+  await expect(page.getByText('Sisa kapasitas: 3')).toBeVisible();
+});
+
+test('Weather scopes hourly readings and warnings to the selected WIB day and leaves out-of-horizon days empty', async ({ page }) => {
+  const issued = '2026-12-10T15:00:00Z';
+  await page.clock.setFixedTime(new Date(issued));
+  await signIn(page);
+  await page.route('**/api/v1/environment/planning-data?*', route => {
+    const start = new URL(route.request().url()).searchParams.get('start');
+    const period = (at: string, aqi: number) => ({
+      start: at, indicators: [{ type: 'us_aqi', value: aqi, status: 'available' }], levels: { air: 1 },
+    });
+    return route.fulfill({ json: {
+      generated_at: issued, warning_status: 'available',
+      warnings: [{ headline: 'Test advisory', effective: '2026-12-10T17:00:00Z', expires: '2026-12-10T19:00:00Z' }],
+      periods: start === '2026-12-10T17:00:00.000Z' ? [period('2026-12-10T17:00:00Z', 61)]
+        : [period('2026-12-10T16:00:00Z', 32), period('2026-12-10T17:00:00Z', 61)],
+    } });
+  });
+  const calls: string[] = [];
+  page.on('request', req => { if (req.url().includes('/planning-data?')) calls.push(req.url()); });
+  await page.getByRole('button', { name: 'Open air quality forecast' }).click();
+  const air = page.getByRole('button', { name: 'Show hourly air quality' });
+  await expect(air).toContainText('32 US AQI');
+  await expect(page.getByText('Test advisory')).toHaveCount(0);
+  await page.getByRole('button', { name: /^Forecast / }).nth(1).click();
+  await expect(air).toContainText('61 US AQI');
+  await expect(page.getByText('Test advisory')).toBeVisible();
+  const knownCalls = calls.length;
+  await page.getByRole('button', { name: /^Forecast / }).nth(6).click();
+  await expect(page.getByText('Forecast is not available for this date.')).toBeVisible();
+  await expect(page.getByText('— US AQI', { exact: true })).toBeVisible();
+  expect(calls).toHaveLength(knownCalls);
+});
+
+test('the online basemap is opt-in and tile failure leaves Record and private routes available', async ({ page }) => {
+  let tiles = 0;
+  await page.route('https://aeriva-tests.invalid/**', route => { tiles++; return route.abort(); });
+  await signIn(page);
+  const zoom = page.getByRole('button', { name: 'Zoom in', exact: true });
+  await expect(zoom).toBeVisible();
+  await zoom.click();
+  expect(tiles).toBe(0);
+  await page.getByRole('button', { name: 'Load online map', exact: true }).click();
+  await expect(page.getByText('Basemap could not be loaded')).toBeVisible();
+  expect(tiles).toBeGreaterThan(0);
+  await page.getByRole('button', { name: 'Prepare to record an activity' }).click();
+  await expect(page.getByRole('heading', { name: 'Prepare to record' })).toBeVisible();
+  await page.getByRole('button', { name: 'Go back' }).click();
+  await page.getByRole('tab', { name: 'Explore' }).click();
+  await page.getByRole('button', { name: 'Routes & navigation' }).click();
+  await expect(page.getByText('Private routes require the AERIVA native build and a verified device account.')).toBeVisible();
+});
+
+test('Activity exposes native import and training without showing sample workouts on web', async ({ page }) => {
+  await signIn(page);
+  await page.getByRole('tab', { name: 'Activity' }).click();
+  await page.getByRole('button', { name: 'Import activity file' }).click();
+  await expect(page.getByText('Import requires the AERIVA Android or iOS development build and a verified device account.')).toBeVisible();
+  await page.getByRole('button', { name: 'Go back' }).click();
+  await page.getByRole('button', { name: 'Training & performance' }).click();
+  await expect(page.getByText('No qualifying split')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Prepare interval workout' })).toBeDisabled();
+});
+
+test('the mapped Home area and Profile privacy settings stay in the new UI', async ({ page }) => {
+  await signIn(page);
+  await page.getByRole('button', { name: /^Search locations\. Current area:/ }).click();
+  await page.getByLabel('Search cities or districts').fill('Gelora Bung Karno');
+  await page.getByRole('radio', { name: 'Gelora Bung Karno, Jakarta Pusat' }).click();
+  await page.getByRole('button', { name: 'Use Gelora Bung Karno, Jakarta Pusat' }).click();
+  await expect(page.getByRole('button', { name: 'Search locations. Current area: Gelora Bung Karno, Jakarta Pusat' })).toBeVisible();
+  await page.getByRole('tab', { name: 'Profile', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'View activity history' })).toContainText('0.0 km');
+  await page.getByRole('button', { name: 'Privacy & data', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Privacy & data', exact: true })).toBeVisible();
+  await expect(page.getByLabel('Display name')).toHaveValue('Pivot Tester');
+});
+
+test('community requires explicit enrollment and follower approval before any sharing', async ({ page }) => {
+  const own = '00000000-0000-4000-8000-000000000001', other = '00000000-0000-4000-8000-000000000002';
+  let joined = false, followed = false;
+  await page.route('**/api/v1/community/**', route => {
+    const request = route.request(), path = new URL(request.url()).pathname;
+    expect(request.headers().authorization).toBe('Bearer test-only');
+    if (request.method() === 'PUT' && path.endsWith('/me')) {
+      expect(request.postDataJSON()).toEqual({ alias: 'Running friend', consent: 'approved-followers-v1' });
+      joined = true;
+    }
+    if (request.method() === 'PUT' && path.endsWith(`/following/${other}`)) {
+      expect(request.postData()).toBeNull();
+      followed = true;
+      return route.fulfill({ status: 204 });
+    }
+    if (path.endsWith('/me')) return route.fulfill({ json: {
+      profile: joined ? { id: own, alias: 'Running friend' } : null, incoming: [],
+      following: followed ? [{ id: other, alias: 'Test recipient', approved: false }] : [], muted: [], blocked: [],
+    } });
+    return route.fulfill({ json: [] });
+  });
+  await signIn(page);
+  await page.getByRole('tab', { name: 'Explore' }).click();
+  await page.getByRole('button', { name: 'Community', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Community alias' }).fill('Running friend');
+  expect(joined).toBe(false);
+  await page.getByRole('button', { name: 'Review community access' }).click();
+  await page.getByRole('button', { name: 'Join with approved followers only' }).click();
+  await expect(page.getByText(`Invite code: ${own}`)).toBeVisible();
+  await expect(page.getByText('No visible cards yet.')).toBeVisible();
+  await page.getByRole('textbox', { name: 'Follower invite code' }).fill(other);
+  await page.getByRole('button', { name: 'Request to follow' }).click();
+  await expect(page.getByText('Test recipient · Awaiting approval')).toBeVisible();
+  await expect(page.getByText('No visible cards yet.')).toBeVisible();
+});

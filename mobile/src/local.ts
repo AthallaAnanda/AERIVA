@@ -16,13 +16,8 @@ export function useLocalProfile() {
     try {
       const saved = await AsyncStorage.getItem(key);
       const parsed = saved ? JSON.parse(saved) as Data : initial;
-      const cutoff = Date.now() - 90 * 86400000;
-      setData(saved ? {
-        ...parsed,
-        profiles: Object.fromEntries(Object.entries(parsed.profiles).map(([email, profile]) => [
-          email, { ...profile, sessions: profile.sessions.filter(row => row.end >= cutoff) },
-        ])),
-      } : initial);
+      // Do not prune rows on launch before the user can migrate or export an older journal.
+      setData(parsed);
       setError('');
     } catch {
       setError('Data di perangkat belum bisa dibuka.');

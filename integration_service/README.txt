@@ -24,8 +24,17 @@ Isi EXPO_PUBLIC_INTEGRATION_URL di mobile/.env dengan URL HTTPS tunnel, lalu
 mulai ulang Expo. Dari jaringan seluler, cek /api/health (200) dan /api/events
 tanpa token (401), kemudian login dari app dan jalankan demo tiga layanan.
 Tunnel ini bukan tunnel Metro. URL Quick Tunnel bisa berubah saat dijalankan
-ulang; jangan pakai URL ini untuk APK pengumpulan. Jika laptop tetap menjadi
-host saat dinilai, pakai hostname HTTPS tetap dan jaga kedua proses tetap aktif.
+ulang; jangan pakai URL ini untuk APK pengumpulan.
+
+Untuk APK pengumpulan, pasang hostname HTTPS yang disetujui dengan tunnel
+bernama atau reverse proxy menuju http://127.0.0.1:8090 di laptop. Jangan buka
+port Uvicorn langsung ke internet. Jalankan Uvicorn dan konektor sebagai
+layanan yang otomatis hidup kembali; cek juga apakah mesin tetap bangun,
+layanan pulih setelah restart, dan hostname dapat diakses dari data seluler.
+Gunakan integration/.env yang hanya dapat dibaca operator (mode 0600). Untuk
+cek dari luar jaringan, /api/health harus 200 dan /api/events serta
+/api/facilities tanpa token harus 401. Simpan origin terakhir yang sudah diuji
+sebelum menggantinya di konfigurasi APK.
 
 Alur autentikasi: aplikasi login ke POST /api/v1/auth/login di core AERIVA.
 Semua endpoint data di bawah menerima Authorization: Bearer <JWT pengguna>.
@@ -59,10 +68,11 @@ Tampilkan secara jelas bahwa ketersediaan CourtSlot bukan konfirmasi reservasi.
 Budget gabungan 10 detik per request, termasuk verifikasi sesi, dengan maksimal
 satu retry untuk gangguan sementara dan tanpa mengikuti redirect.
 
-Alur Expo: Discover → Jelajahi acara LocalLoop → detail → outlook. Jika
-koordinat tidak ada, pengguna memilih distrik. Untuk Rencana kunjungan, Expo
-memanggil /api/visit-preview dengan event_id, facility_id, start, dan end dari
-slot yang dipilih; koordinat fasilitas tetap berasal dari CourtSlot.
+Alur Expo pivot: Explore → Races & events → detail LocalLoop → outlook. Jika
+koordinat tidak ada, pengguna memilih distrik. Explore → Public facilities →
+CourtSlot memilih fasilitas dan waktu lalu meminta assessment Core. Tampilkan
+timestamp lama sebagai status belum terkonfirmasi; assessment bukan reservasi.
+Gabungan Rencana kunjungan dengan /api/visit-preview hanya alur legacy.
 
 Partner: CourtSlot https://courtslot.stei.fun/api/docs (60 req/menit per key);
 LocalLoop https://localloop.stei.fun/api/docs (kuota belum dijamin). Koordinasi

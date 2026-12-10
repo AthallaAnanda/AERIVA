@@ -18,15 +18,15 @@ type Slot = CourtSlot;
 
 export function useLoad<T>(load: () => Promise<T>) {
   const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState<{ data?: T; error?: ApiError }>({});
+  const [result, setResult] = useState<{ load: typeof load; attempt: number; data?: T; error?: ApiError }>();
   useEffect(() => {
     let current = true;
-    void load().then(data => { if (current) setResult({ data }); }).catch(error => {
-      if (current) setResult({ error: error instanceof ApiError ? error : new ApiError(502, 'Data belum bisa dimuat.') });
+    void load().then(data => { if (current) setResult({ load, attempt, data }); }).catch(error => {
+      if (current) setResult({ load, attempt, error: error instanceof ApiError ? error : new ApiError(502, 'Data belum bisa dimuat.') });
     });
     return () => { current = false; };
   }, [load, attempt]);
-  return { ...result, reload: () => { setResult({}); setAttempt(n => n + 1); } };
+  return { ...(result?.load === load && result.attempt === attempt ? result : undefined), reload: () => setAttempt(n => n + 1) };
 }
 
 export function CourtButton({ label, onPress, disabled = false, accessibilityLabel }: {
@@ -60,13 +60,13 @@ function facilityMeta(facility: PublicFacility) {
   return `${kind} · ${facility.status === 'open' ? 'Terbuka' : 'Ditutup'}`;
 }
 
-export function CourtFacilities({ token, signInAgain, selectFacility, openHealthcare }: SessionProps & {
-  selectFacility: (id: string) => void; openHealthcare?: () => void;
+export function CourtFacilities({ token, signInAgain, selectFacility, openHealthcare, independent }: SessionProps & {
+  selectFacility: (id: string) => void; openHealthcare?: () => void; independent?: boolean;
 }) {
   const load = useCallback(() => getPublicFacilities(token), [token]);
   const { data, error, reload } = useLoad(load);
   return <View style={styles.group}>
-    <Text accessibilityRole="header" style={styles.heading}>{openHealthcare ? 'Fasilitas publik' : 'Pilih fasilitas CourtSlot'}</Text>
+    <Text accessibilityRole="header" style={styles.heading}>{openHealthcare || independent ? 'Fasilitas publik' : 'Pilih fasilitas CourtSlot'}</Text>
     <Text style={styles.secondary}>Lihat slot fasilitas dari CourtSlot dan cek prakiraan lingkungan sebelum berkunjung.</Text>
     {openHealthcare && <CourtButton label="Referensi kesehatan (pratinjau)" onPress={openHealthcare} />}
     {!data ? <RequestStatus {...{ error, reload, signInAgain }} loading="Memuat fasilitas CourtSlot…" /> : <>
@@ -83,8 +83,8 @@ export function CourtFacilities({ token, signInAgain, selectFacility, openHealth
   </View>;
 }
 
-export function CourtFacilityDetail({ id, token, signInAgain, back, top, bottom, selectVisitSlot }: SessionProps & {
-  id: string; back: () => void; top: number; bottom: number; selectVisitSlot?: (slot: Slot) => void;
+export function CourtFacilityDetail({ id, token, signInAgain, back, top, bottom, selectVisitSlot, independent }: SessionProps & {
+  id: string; back: () => void; top: number; bottom: number; selectVisitSlot?: (slot: Slot) => void; independent?: boolean;
 }) {
   const load = useCallback(() => getPublicFacility(token, id), [token, id]);
   const { data, error, reload } = useLoad(load);
@@ -105,7 +105,7 @@ export function CourtFacilityDetail({ id, token, signInAgain, back, top, bottom,
         <CourtButton label="Hari sebelumnya" disabled={day === 0} onPress={() => setDay(d => d - 1)} />
         <CourtButton label="Hari berikutnya" disabled={day === 13} onPress={() => setDay(d => d + 1)} />
       </View>
-      <Slots key={range.start} facility={data} {...{ token, signInAgain, selectVisitSlot }} start={range.start} end={range.end} />
+      <Slots key={range.start} facility={data} {...{ token, signInAgain, selectVisitSlot, independent }} start={range.start} end={range.end} />
     </>}
   </ScrollView>;
 }
@@ -114,29 +114,44 @@ export function formatRange(start: string, end: string) {
   return `${time.format(new Date(start))}–${time.format(new Date(end))} WIB`;
 }
 
-function Slots({ facility, token, signInAgain, start, end, selectVisitSlot }: SessionProps & {
-  facility: PublicFacility; start: string; end: string; selectVisitSlot?: (slot: Slot) => void;
+function Slots({ facility, token, signInAgain, start, end, selectVisitSlot, independent }: SessionProps & {
+  facility: PublicFacility; start: string; end: string; selectVisitSlot?: (slot: Slot) => void; independent?: boolean;
 }) {
   const load = useCallback(() => getFacilitySlots(token, facility.id, { start, end }), [token, facility.id, start, end]);
   const { data, error, reload } = useLoad(load);
   const [selected, select] = useState<Slot>();
+  const [, setClock] = useState(0);
+  useEffect(() => {
+    if (!independent || !data) return;
+    const tick = setInterval(() => setClock(count => count + 1), 15_000);
+    return () => clearInterval(tick);
+  }, [independent, data]);
   if (!data) return <RequestStatus {...{ error, reload, signInAgain }} loading="Memuat slot CourtSlot…" />;
+  // The partner offers a timestamp, not a reservation guarantee. After 5 minutes request a new snapshot.
+  const age = Date.now() - Date.parse(data.updatedAt);
+  const stale = independent && (age > 300_000 || age < -60_000);
   return <View style={styles.group}>
     <Text style={styles.secondary}>CourtSlot · diperbarui {stamp.format(new Date(data.updatedAt))} WIB</Text>
+    {stale && <Text accessibilityLiveRegion="polite" style={styles.body}>Ketersediaan belum terkonfirmasi. Muat ulang slot untuk memeriksa.</Text>}
     {data.slots.length === 0 && <Text accessibilityLiveRegion="polite" style={styles.body}>Tidak ada slot untuk tanggal ini.</Text>}
     {!facility.location && <Text style={styles.secondary}>CourtSlot belum menyediakan koordinat fasilitas. Prakiraan slot tidak dapat dicek.</Text>}
     {data.slots.map(slot => {
       const range = formatRange(slot.start, slot.end);
       const elapsed = Date.parse(slot.end) <= Date.now();
-      return <View key={`${slot.unitId}:${slot.start}`} style={styles.card}>
+      const available = !elapsed && slot.status === 'available' && (!independent || facility.status === 'open');
+      const check = stale ? 'Cek prakiraan untuk waktu ini' : 'Cek kondisi slot';
+      return <View key={`${slot.unitId}:${slot.start}:${slot.end}`} style={styles.card}>
         <Text style={styles.title}>{range}</Text>
-        <Text style={styles.body}>{elapsed ? 'Sudah lewat' : slotLabels[slot.status]}</Text>
-        {!elapsed && slot.status === 'available' && slot.remaining !== null && <Text style={styles.secondary}>Sisa kapasitas: {slot.remaining}</Text>}
-        {!elapsed && slot.status === 'available' && (selectVisitSlot
+        {independent && <Text style={styles.secondary}>Unit · {slot.unitId}</Text>}
+        <Text style={styles.body}>{elapsed ? 'Sudah lewat' : stale ? 'Status belum terkonfirmasi'
+          : independent && facility.status === 'closed' ? 'Ditutup' : slotLabels[slot.status]}</Text>
+        {available && !stale && slot.remaining !== null && <Text style={styles.secondary}>Sisa kapasitas: {slot.remaining}</Text>}
+        {available && (selectVisitSlot
           ? <CourtButton label="Pilih slot kunjungan" accessibilityLabel={`Pilih slot kunjungan ${range}`} onPress={() => selectVisitSlot(slot)} />
           : facility.location && (slot === selected
             ? <SlotConditions {...{ token, signInAgain, slot }} point={facility.location} />
-            : <CourtButton label="Cek kondisi slot" accessibilityLabel={`Cek kondisi slot ${range}`} onPress={() => select(slot)} />))}
+            : <CourtButton label={check} accessibilityLabel={`${check} ${range}${independent ? ` · ${slot.unitId}` : ''}`}
+              onPress={() => select(slot)} />))}
       </View>;
     })}
     <CourtButton label="Muat ulang slot" onPress={() => { select(undefined); reload(); }} />

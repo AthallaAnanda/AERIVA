@@ -19,16 +19,20 @@ export type Preferences = {
   city: City; activity: Activity; sensitivity: Sensitivity[]; activeStart: string; activeEnd: string;
   departStart: string; departEnd: string; returnStart: string; returnEnd: string; activities?: string[];
   area?: string; coordinates?: Point;
+  forecastPriorities?: Factor[]; activityReminders?: boolean;
 };
 export const defaults: Preferences = {
   city: 'Bandung', activity: 'Jalan kaki', sensitivity: [], activeStart: '', activeEnd: '',
   departStart: '', departEnd: '', returnStart: '', returnEnd: '',
 };
-export type PlannedActivity = { id: string; activity: Activity; start: number; end: number; city: City; area?: string; coordinates?: Point; routineId?: string };
+export type PlannedActivity = { id: string; activity: Activity; start: number; end: number; city: City; area?: string; coordinates?: Point;
+  routineId?: string; title?: string; sport?: string; routeId?: string };
 export type WeeklyRoutine = { id: string; activity: Activity; area: string; coordinates?: Point; city: City; days: number[]; time: string; duration: number; createdAt: number };
+export type CalendarEvent = { id: number; title: string; start: number; end: number };
 export type ProfileData = {
   plans?: PlannedActivity[];
   routines?: WeeklyRoutine[];
+  calendarEvents?: CalendarEvent[];
   skippedOccurrences?: string[];
   haptics?: boolean;
   askForCheckIns?: boolean;

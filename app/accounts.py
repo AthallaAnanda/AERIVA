@@ -1,5 +1,6 @@
 """Authenticated account changes and opt-in SMTP password recovery."""
 import hashlib
+import hmac
 import logging
 import secrets
 import smtplib
@@ -13,12 +14,16 @@ from fastapi import BackgroundTasks, Depends
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, EmailStr, Field, StringConstraints
 
-from .platform import Error, hash_slots, passwords
+from .platform import Error, Register, hash_slots, passwords
 
 RESET_SCHEMA = """
     CREATE TABLE IF NOT EXISTS password_reset (
         account_id INTEGER PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE,
         digest TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL, requested INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS signup_challenge (
+        email TEXT PRIMARY KEY, digest TEXT NOT NULL, requested INTEGER NOT NULL,
+        expires INTEGER NOT NULL, attempts INTEGER NOT NULL, ticket_digest TEXT, ticket_expires INTEGER
     );
 """
 
@@ -40,20 +45,24 @@ class ResetPassword(BaseModel):
     password: Annotated[str, Field(min_length=12, max_length=128)]
 
 
-def smtp_sender(settings):
+class SignupCode(BaseModel):
+    email: EmailStr
+    code: Annotated[str, StringConstraints(pattern=r"^[0-9]{6}$")]
+
+
+class VerifiedRegister(Register):
+    verification_token: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{43}$")]
+
+
+def smtp_mailer(settings):
     host, sender = settings.get("RESET_SMTP_HOST"), settings.get("RESET_FROM")
-    origin = (settings.get("RESET_PUBLIC_ORIGIN") or "").rstrip("/")
-    url = urlsplit(origin)
-    if not (host and sender and url.scheme == "https" and url.hostname and not
-            (url.username or url.password or url.path or url.query or url.fragment)):
+    if not host or not sender:
         return None
 
-    def send(email, token):
+    def send(email, subject, body):
         message = EmailMessage()
-        message["From"], message["To"] = sender, email
-        message["Subject"] = "Reset your AERIVA password"
-        message.set_content(f"Open this link within 30 minutes to reset your AERIVA password:\n"
-                            f"{origin}/api/v1/auth/reset#{token}\n\nIf you didn't request this, ignore this email.")
+        message["From"], message["To"], message["Subject"] = sender, email, subject
+        message.set_content(body)
         with smtplib.SMTP_SSL(host, int(settings.get("RESET_SMTP_PORT") or "465"),
                               timeout=6, context=ssl.create_default_context()) as smtp:
             if settings.get("RESET_SMTP_USER"):
@@ -61,6 +70,101 @@ def smtp_sender(settings):
             smtp.send_message(message)
 
     return send
+
+
+def smtp_sender(settings):
+    mail = smtp_mailer(settings)
+    origin = (settings.get("RESET_PUBLIC_ORIGIN") or "").rstrip("/")
+    url = urlsplit(origin)
+    if not (mail and url.scheme == "https" and url.hostname and not
+            (url.username or url.password or url.path or url.query or url.fragment)):
+        return None
+
+    def send(email, token):
+        mail(email, "Reset your AERIVA password",
+             f"Open this link within 30 minutes to reset your AERIVA password:\n"
+             f"{origin}/api/v1/auth/reset#{token}\n\nIf you didn't request this, ignore this email.")
+
+    return send
+
+
+def smtp_signup_sender(settings):
+    mail = smtp_mailer(settings)
+    if mail is None:
+        return None
+
+    def send(email, code):
+        mail(email, "Verify your AERIVA email",
+             f"Your AERIVA code is {code}. It expires in 10 minutes. If you didn't request it, ignore this email.")
+
+    return send
+
+
+def install_signup_routes(app, db, account_model, send, secret, clock):
+    def now():
+        return int(clock().timestamp())
+
+    def digest(email, code):
+        return hmac.new(secret.encode(), f"signup:v1\0{email}\0{code}".encode(), "sha256").hexdigest()
+
+    def deliver(email):
+        try:
+            requested = now()
+            with db.transaction(write=True) as conn:
+                conn.execute("DELETE FROM signup_challenge WHERE requested <= ?", (requested - 86400,))
+                if conn.execute("SELECT 1 FROM account WHERE email=?", (email,)).fetchone():
+                    return
+                code = f"{secrets.randbelow(1000000):06}"
+                stored = conn.execute("""
+                    INSERT INTO signup_challenge(email,digest,requested,expires,attempts) VALUES (?,?,?,?,0)
+                    ON CONFLICT(email) DO UPDATE SET digest=excluded.digest, requested=excluded.requested,
+                        expires=excluded.expires, attempts=0, ticket_digest=NULL, ticket_expires=NULL
+                    WHERE signup_challenge.requested <= excluded.requested - 120
+                """, (email, digest(email, code), requested, requested + 600)).rowcount
+            if stored:
+                send(email, code)
+        except (OSError, ValueError):
+            logging.getLogger(__name__).warning("Unable to send signup verification email")
+
+    @app.post("/api/v1/auth/registration-code", tags=["Akun"], status_code=202)
+    def send_code(data: ResetRequest, background: BackgroundTasks):
+        if send is None:
+            raise Error(503, "VERIFICATION_UNAVAILABLE", "Pengiriman kode belum tersedia.")
+        background.add_task(deliver, data.email.lower())
+        return {"status": "accepted"}
+
+    @app.post("/api/v1/auth/registration-code/verify", tags=["Akun"])
+    def verify_code(data: SignupCode):
+        email = data.email.lower()
+        verified_at = now()
+        ticket = None
+        with db.transaction(write=True) as conn:
+            row = conn.execute("""
+                SELECT digest FROM signup_challenge
+                WHERE email=? AND expires>? AND attempts<5 AND ticket_digest IS NULL
+            """, (email, verified_at)).fetchone()
+            if row:
+                if hmac.compare_digest(row["digest"], digest(email, data.code)):
+                    ticket = secrets.token_urlsafe(32)
+                    conn.execute("UPDATE signup_challenge SET digest='',ticket_digest=?,ticket_expires=? WHERE email=?",
+                                 (hashlib.sha256(ticket.encode()).hexdigest(), verified_at + 900, email))
+                else:
+                    conn.execute("UPDATE signup_challenge SET attempts=attempts+1 WHERE email=?", (email,))
+        if ticket is None:
+            raise Error(400, "INVALID_VERIFICATION", "Kode tidak valid atau kedaluwarsa. Minta kode baru.")
+        return {"verification_token": ticket, "expires_in": 900}
+
+    @app.post("/api/v1/auth/register-verified", tags=["Akun"], status_code=201, response_model=account_model)
+    def register_verified(data: VerifiedRegister):
+        ticket_digest = hashlib.sha256(data.verification_token.encode()).hexdigest()
+
+        def consume(conn, email):
+            accepted = conn.execute("DELETE FROM signup_challenge WHERE email=? AND ticket_digest=? AND ticket_expires>?",
+                                    (email, ticket_digest, now())).rowcount
+            if not accepted:
+                raise Error(400, "INVALID_VERIFICATION", "Verifikasi email tidak valid atau kedaluwarsa.")
+
+        return db.create_account(data, verify_registration=consume)
 
 
 def install_account_routes(app, db, user, account_model, send):
