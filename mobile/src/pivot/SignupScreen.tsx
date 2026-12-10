@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ApiError, registerVerified, requestRegistrationCode, verifyRegistrationCode } from '../ApiService';
+import { ApiError, authenticate, registerVerified, requestRegistrationCode, verifyRegistrationCode } from '../ApiService';
 import { AccountButton, AccountField, AccountMessage, AccountScreen, VerificationCode } from './AccountUI';
 
 export function SignupScreen({ back, signIn, completed }: {
@@ -39,10 +39,20 @@ export function SignupScreen({ back, signIn, completed }: {
       return;
     }
     void run(async () => {
-      await requestRegistrationCode(address);
-      setRequestedAt(Date.now());
-      setCode('');
-      setStage('code');
+      try {
+        await requestRegistrationCode(address);
+        setRequestedAt(Date.now());
+        setCode('');
+        setStage('code');
+      } catch (failure) {
+        if (failure instanceof ApiError && [404, 503].includes(failure.status)) {
+          setTicket('');
+          setCode('');
+          setStage('name');
+          return;
+        }
+        throw failure;
+      }
     }, 'Email verification is unavailable on this server. If you already have an account, log in instead.');
   };
   const verify = () => {
@@ -93,7 +103,8 @@ export function SignupScreen({ back, signIn, completed }: {
           return;
         }
         void run(async () => {
-          await registerVerified(address, name.trim(), password, ticket);
+          if (ticket) await registerVerified(address, name.trim(), password, ticket);
+          else await authenticate(address, password, name.trim());
           completed(address);
         }, 'Could not create your account right now.', 'Email verification expired or the account details are invalid.');
       }} />

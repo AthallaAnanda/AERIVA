@@ -46,7 +46,7 @@ type Props = {
   identity?: RecordingIdentity | null; remote?: boolean; signInAgain: () => void; notice?: string;
   token?: string; coordinates?: Coordinates; privatePosition?: boolean; savePlan: (plan: PlannedActivity, replacing?: string) => void;
   removePlan: (id: string) => void; planError?: string;
-  openCalendarEvent: (id: number) => void; removeCalendarEvent: (id: number) => void;
+  openCalendarEvent: (id: number) => void; openFacility: (id: string) => void; removeCalendarEvent: (id: number) => void;
 };
 const sportsForPlan = (kind: string): Sport => kind === 'Bersepeda' ? 'Cycling' : kind === 'Jalan kaki' ? 'Brisk walking' : 'Road running';
 const planSport = (plan: PlannedActivity) => sports.find(value => value === plan.sport) ?? sportsForPlan(plan.activity);
@@ -76,6 +76,7 @@ export function PivotApp(props: Props) {
               chooseSport: () => navigation.navigate('Sport'), record, weather: () => navigation.navigate('Weather'), plans: () => plans(false),
               calendar: () => plans(true, nextPlan ? localDay(nextPlan.start) : undefined), openRoute }} />
              : tab === 'Explore' ? <ExploreScreen area={area} centre={props.privatePosition ? undefined : areaPoint} route={featuredRoute.route}
+              token={props.token} openEvent={props.openCalendarEvent} openFacility={props.openFacility} signInAgain={props.signInAgain}
               select={kind => kind === 'routes' ? navigation.navigate('LocalRoutes') : openExternal(kind)}
                openRoute={openRoute} community={() => navigation.navigate('Community')} challenges={() => navigation.navigate('FeatureStatus', { kind: 'challenges' })} />
              : tab === 'Activity' ? <ActivityScreen history={recorder.history} hasDraft={Boolean(recorder.draft)} record={record}

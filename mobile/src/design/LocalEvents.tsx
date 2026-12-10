@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ScrollView, Text, View } from 'react-native';
+import { Image, ScrollView, Text, View } from 'react-native';
 import { getEventOutlook, getLocalEvent, getLocalEvents, getVisitPreview, referenceAreas } from '../ApiService';
 import type { CourtSlot, LocalEvent } from '../ApiService';
 import { localDay } from '../domain';
@@ -78,6 +78,8 @@ export function LocalEventDetail({ id, token, signInAgain, planVisit, chooseArea
   const content = <>
     {!event ? <RequestStatus {...{ error, reload, signInAgain }} loading="Memuat detail acara…" /> : <>
       {independent ? <>
+        {!!event.posterUrl && <Image source={{ uri: event.posterUrl }} resizeMode="cover"
+          style={{ width: '100%', height: 184, borderRadius: 16, backgroundColor: '#ECECE7' }} />}
         <Row title="Organizer schedule" subtitle={`${eventTime(event)} · ${event.format === 'online' ? 'Acara online' : event.location || 'Lokasi belum tersedia'}`} />
         {!!event.description && <Note>{event.description}</Note>}
       </> : <View style={styles.card}>

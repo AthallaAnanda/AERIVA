@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Bell, Bike, Calendar, CalendarDays, ChevronRight, CloudSun, LocateFixed, Lock, LogOut, MapPin, Monitor, Search, Smartphone, Trophy, Users, Watch, X } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Line, Path } from 'react-native-svg';
+import { ApiError, getLocalEvents, getPublicFacilities } from '../ApiService';
+import type { LocalEvent, PublicFacility } from '../ApiService';
 import { localDay } from '../domain';
 import { Button, colors, Field, Note, Page } from './PivotUI';
 import { displayTime, manualDistanceMetres } from './recordingModel';
@@ -47,22 +49,99 @@ function Feature({ icon: Icon, title, detail, status, onPress }: { icon: Icon; t
 
 type Category = 'routes' | 'events' | 'facilities';
 const categories = [
-  { id: 'routes', title: 'Routes & navigation', label: 'Routes', description: 'Saved routes · Offline route guidance' },
-  { id: 'events', title: 'Races & events', label: 'Events', description: 'LocalLoop · Public events', icon: CalendarDays },
-  { id: 'facilities', title: 'Public facilities', label: 'Facilities', description: 'CourtSlot · Locations and slots', icon: MapPin },
+  { id: 'routes', label: 'Routes' },
+  { id: 'events', label: 'Events' },
+  { id: 'facilities', label: 'Facilities' },
 ] as const;
+const facilityLabels: Record<string, string> = { park: 'Taman', sports_field: 'Lapangan olahraga', library: 'Perpustakaan' };
+const eventDateFmt = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' });
+const isSportEvent = (event: LocalEvent) => /^(sports?|olahraga)$/i.test(event.category.trim());
+const facilityKindLabel = (type: string) => facilityLabels[type] ?? type.replace(/[_-]+/g, ' ');
+const eventSummary = (event: LocalEvent) => [
+  event.time ? eventDateFmt.format(new Date(event.time.start)) : '',
+  event.location || (event.format === 'online' ? 'Online' : ''),
+].filter(Boolean).join(' · ') || 'Sport event';
+const facilitySummary = (facility: PublicFacility) => [
+  facilityKindLabel(facility.type),
+  facility.status === 'open' ? 'Terbuka' : 'Ditutup',
+  facility.address,
+].filter(Boolean).join(' · ');
 
-export function ExploreScreen({ area, centre, route, select, openRoute, community, challenges }: {
-  area: string; centre?: Coordinate; route?: LocalRoute; select: (category: Category) => void;
-  openRoute: (id: string) => void; community: () => void; challenges: () => void;
+function ExploreThumb({ uri, icon: Icon, facility }: { uri?: string; icon: Icon; facility?: boolean }) {
+  const [failed, setFailed] = useState(false);
+  if (uri && !failed) {
+    return <Image source={{ uri }} style={s.thumb} resizeMode="cover" onError={() => setFailed(true)} />;
+  }
+  return <View style={[s.thumb, facility ? s.thumbFacility : s.thumbEvent]}>
+    <Icon size={20} color={colors.ink} strokeWidth={2} />
+  </View>;
+}
+
+type ExploreItem =
+  | { key: string; kind: 'events'; title: string; detail: string; image?: string; search: string; open: () => void }
+  | { key: string; kind: 'facilities'; title: string; detail: string; image?: string; search: string; open: () => void };
+
+export function ExploreScreen({ area, centre, route, token, select, openRoute, openEvent, openFacility, signInAgain, community, challenges }: {
+  area: string; centre?: Coordinate; route?: LocalRoute; token?: string; select: (category: Category) => void;
+  openRoute: (id: string) => void; openEvent?: (id: number) => void; openFacility?: (id: string) => void; signInAgain?: () => void;
+  community: () => void; challenges: () => void;
 }) {
   const [filter, setFilter] = useState<Category | 'all'>('all');
   const [query, setQuery] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const [eventsState, setEventsState] = useState<{ items?: LocalEvent[]; loading: boolean; error?: ApiError }>({ loading: false });
+  const [facilitiesState, setFacilitiesState] = useState<{ items?: PublicFacility[]; loading: boolean; error?: ApiError }>({ loading: false });
+
+  useEffect(() => {
+    if (!token) {
+      setEventsState({ loading: false });
+      setFacilitiesState({ loading: false });
+      return;
+    }
+    let active = true;
+    setEventsState(prev => ({ items: prev.items, loading: true }));
+    setFacilitiesState(prev => ({ items: prev.items, loading: true }));
+    void getLocalEvents(token)
+      .then(items => { if (active) setEventsState({ items: items.filter(isSportEvent), loading: false }); })
+      .catch(error => {
+        if (active) setEventsState({ loading: false, error: error instanceof ApiError ? error : new ApiError(502, 'Acara belum bisa dimuat.') });
+      });
+    void getPublicFacilities(token)
+      .then(({ items }) => { if (active) setFacilitiesState({ items, loading: false }); })
+      .catch(error => {
+        if (active) setFacilitiesState({ loading: false, error: error instanceof ApiError ? error : new ApiError(502, 'Fasilitas belum bisa dimuat.') });
+      });
+    return () => { active = false; };
+  }, [token, attempt]);
+
   const match = query.trim().toLowerCase();
-  const matches = categories.filter(item => (filter === 'all' || filter === item.id) &&
-    `${item.title} ${item.description} ${item.id === 'routes' ? route?.title ?? '' : ''}`.toLowerCase().includes(match));
-  const routes = matches.some(item => item.id === 'routes');
-  const other = matches.filter(item => item.id !== 'routes');
+  const routes = (filter === 'all' || filter === 'routes')
+    && (!match || `routes navigation ${route?.title ?? ''} ${route?.sport ?? ''}`.toLowerCase().includes(match));
+
+  const catalog: ExploreItem[] = [
+    ...(eventsState.items ?? []).map(event => ({
+      key: `event:${event.id}`, kind: 'events' as const, title: event.title, detail: eventSummary(event), image: event.posterUrl,
+      search: `${event.title} ${event.category} ${event.location}`.toLowerCase(),
+      open: () => (openEvent ? openEvent(event.id) : select('events')),
+    })),
+    ...(facilitiesState.items ?? []).map(facility => ({
+      key: `facility:${facility.id}`, kind: 'facilities' as const, title: facility.name, detail: facilitySummary(facility),
+      search: `${facility.name} ${facility.address} ${facility.type} ${facilityKindLabel(facility.type)}`.toLowerCase(),
+      open: () => (openFacility ? openFacility(facility.id) : select('facilities')),
+    })),
+  ].filter(item => (filter === 'all' || filter === item.kind) && (!match || item.search.includes(match)));
+
+  const showCatalog = filter !== 'routes';
+  const loadingCatalog = showCatalog && Boolean(token) && (
+    (filter !== 'facilities' && eventsState.loading && !eventsState.items)
+    || (filter !== 'events' && facilitiesState.loading && !facilitiesState.items)
+  );
+  const catalogErrors = showCatalog ? [
+    filter !== 'facilities' ? eventsState.error : undefined,
+    filter !== 'events' ? facilitiesState.error : undefined,
+  ].filter((err): err is ApiError => Boolean(err)) : [];
+  const authExpired = catalogErrors.some(err => err.status === 401);
+  const noMatches = !routes && !catalog.length && !loadingCatalog && !catalogErrors.length && Boolean(token || filter === 'routes');
 
   return <TabSurface>
     <View style={s.heading}><Title>Explore</Title><View style={s.pill}><MapPin size={13} color={colors.ink} />
@@ -79,7 +158,7 @@ export function ExploreScreen({ area, centre, route, select, openRoute, communit
         style={[s.chip, filter === item.id && s.chipActive]}>
         <Text style={[s.pillText, filter === item.id && { color: colors.canvas }]}>{item.label}</Text>
       </Pressable>)}</View>
-    {!matches.length && <View style={s.empty}><Text style={s.rowTitle}>No matches found</Text>
+    {noMatches && <View style={s.empty}><Text style={s.rowTitle}>No matches found</Text>
       <Text style={s.muted}>Try a different keyword or reset your category filter.</Text>
       <Button secondary onPress={() => { setQuery(''); setFilter('all'); }}>Reset filters</Button></View>}
     {routes && <Section title={route ? 'Featured route' : 'Routes'} detail={route ? 'Private route' : 'From your activities'}>
@@ -94,8 +173,31 @@ export function ExploreScreen({ area, centre, route, select, openRoute, communit
         </Pressable>
       </View>
     </Section>}
-    {!!other.length && <Section title="Events & facilities">
-      <View>{other.map(item => <Feature key={item.id} icon={item.icon} title={item.title} detail={item.description} onPress={() => select(item.id)} />)}</View>
+    {showCatalog && <Section title="Events & facilities" detail={catalog.length ? `${catalog.length} listed` : undefined}>
+      {!token ? <View style={s.empty}>
+        <Text style={s.muted}>Sign in to browse sport events and public facilities.</Text>
+        {signInAgain && <Button secondary onPress={signInAgain}>Sign in</Button>}
+      </View> : <>
+        {loadingCatalog && <View style={s.loadingRow}>
+          <ActivityIndicator color={colors.ink} />
+          <Text accessibilityLiveRegion="polite" style={s.muted}>Loading sport events & facilities…</Text>
+        </View>}
+        {!!catalog.length && <View>
+          {catalog.map(item => <Pressable key={item.key} accessibilityRole="button" accessibilityLabel={item.title} onPress={item.open} style={s.row}>
+            <ExploreThumb uri={item.image} icon={item.kind === 'events' ? CalendarDays : MapPin} facility={item.kind === 'facilities'} />
+            <View style={s.copy}><Text style={s.rowTitle} numberOfLines={2}>{item.title}</Text><Text style={s.muted} numberOfLines={2}>{item.detail}</Text></View>
+            <ChevronRight size={17} color={colors.muted} />
+          </Pressable>)}
+        </View>}
+        {!!catalogErrors.length && <View style={s.empty}>
+          <Text accessibilityRole="alert" style={s.muted}>
+            {authExpired ? 'Sesi AERIVA berakhir. Masuk kembali untuk melanjutkan.' : catalogErrors[0].message}
+          </Text>
+          <Button secondary onPress={authExpired && signInAgain ? signInAgain : () => setAttempt(n => n + 1)}>
+            {authExpired ? 'Masuk kembali' : 'Coba lagi'}
+          </Button>
+        </View>}
+      </>}
     </Section>}
     {filter === 'all' && !match && <Section title="Community">
       <View style={s.community}>
@@ -318,6 +420,10 @@ const s = StyleSheet.create({
   row: { minHeight: 58, flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10,
     borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line },
   rowIcon: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surface },
+  thumb: { width: 56, height: 56, borderRadius: 14, alignItems: 'center', justifyContent: 'center', overflow: 'hidden',
+    backgroundColor: colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(17,17,17,0.08)' },
+  thumbEvent: { backgroundColor: colors.surface },
+  thumbFacility: { backgroundColor: '#EAF2EA' },
   copy: { flex: 1, minWidth: 0, gap: 4 },
   rowTitle: { color: colors.ink, fontFamily: 'Inter_700Bold', fontSize: 14 },
   muted: { color: colors.muted, fontFamily: 'Inter_400Regular', fontSize: 13, lineHeight: 18 },
@@ -330,6 +436,7 @@ const s = StyleSheet.create({
   community: { flexDirection: 'row', gap: 10 },
   communityTile: { ...surface, flex: 1, minHeight: 104, padding: 12, gap: 6 },
   empty: { ...surface, padding: 14, gap: 8 },
+  loadingRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 12 },
   status: { color: colors.muted, fontFamily: 'Inter_700Bold', fontSize: 11, paddingVertical: 4, paddingHorizontal: 8,
     borderRadius: 20, backgroundColor: colors.surface },
   stat: { flex: 1, minWidth: 0, alignItems: 'center', gap: 2 },

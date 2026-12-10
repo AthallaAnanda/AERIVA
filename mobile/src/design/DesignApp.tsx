@@ -35,7 +35,7 @@ import { PivotApp } from '../pivot/PivotApp';
 import { AccountButton, AccountField, AccountMessage, AccountScreen, AccountWelcome } from '../pivot/AccountUI';
 import { ForecastAreaScreen, OnboardingScreen } from '../pivot/OnboardingScreen';
 import { SignupScreen } from '../pivot/SignupScreen';
-import { ResetPasswordScreen } from '../pivot/ResetPasswordScreen';
+import { ChangePasswordScreen, PrivacyAccountScreen, ResetPasswordScreen } from '../pivot/ResetPasswordScreen';
 import { colors, Label, Page } from '../pivot/PivotUI';
 import { bindDeviceOwner, forgetDeviceOwner, loadDeviceOwner } from '../pivot/deviceOwner';
 import type { RecordingIdentity } from '../pivot/recordingIdentity';
@@ -106,7 +106,7 @@ const fonts = {
 const legacyUI = demoMode || (__DEV__ && process.env.EXPO_PUBLIC_LEGACY_UI === '1');
 const signedInHome = legacyUI ? ids.home : 'pivot';
 const signedOutHome = legacyUI ? ids.login : 'pivotWelcome';
-const pivotRoutes = ['pivot', 'pivotWelcome', 'pivotSetup', 'pivotArea', 'pivotAccount', 'pivotNotifications', 'pivotReset'];
+const pivotRoutes = ['pivot', 'pivotWelcome', 'pivotSetup', 'pivotArea', 'pivotAccount', 'pivotChangePassword', 'pivotNotifications', 'pivotReset'];
 const lightRoutes = new Set([...pivotRoutes, ids.login, ids.register, ids.reset]);
 const textStyle = { fontFamily: 'SFProText400', color: '#A1A1A6', fontSize: 14 };
 const fixtureDate = '2026-09-24';
@@ -450,7 +450,7 @@ export default function DesignApp() {
       }} />;
     }
     if (id === 'pivotSetup') return session && <OnboardingScreen key={session.email} name={session.name}
-      initialArea={area} cancel={signOut} finish={({ area, priorities, favorites, reminders }) => {
+      initialArea={area} cancel={navigation.canGoBack() ? back : signOut} finish={({ area, priorities, favorites, reminders }) => {
         setArea(area);
         const favorite = favorites[0];
         const activity = favorite === 'Cycling' || favorite === 'Indoor cycling' ? 'Bersepeda'
@@ -475,6 +475,7 @@ export default function DesignApp() {
       removePlan={key => local.update(current => ({ plans: (current.plans ?? []).filter(item => item.id !== key) }))}
       planError={local.error}
       openCalendarEvent={eventId => session ? navigation.navigate('localEvent', { eventId, independent: true }) : go(ids.login)}
+      openFacility={facilityId => session ? navigation.navigate('courtFacility', { facilityId, independent: true }) : go(ids.login)}
       removeCalendarEvent={eventId => local.update(current => ({
         calendarEvents: (current.calendarEvents ?? []).filter(event => event.id !== eventId),
       }))}
@@ -737,18 +738,18 @@ export default function DesignApp() {
         setError('Local data could not be exported.');
       }
     };
-    if (id === 'pivotAccount') return session && <AccountScreen title="Privacy & data"
-      subtitle="Activities stay private unless you choose to share a card." back={accountBusy ? undefined : back}>
-      <AccountField label="Display name" value={name} onChangeText={setName} editable={!accountBusy} maxLength={100} autoComplete="name" />
-      <AccountMessage>{session.email}</AccountMessage>
-      {!!error && <AccountMessage error>{error}</AccountMessage>}
-      <AccountButton label="Save display name" disabled={accountBusy} onPress={() => void saveAccountName()} />
-      <AccountButton label="Export preferences and previous log" variant="outline" onPress={() => void exportProfile()} />
-      <AccountMessage>Export individual recordings and GPS from the Activity screen.</AccountMessage>
-      {Platform.OS !== 'web' && <AccountButton label="Device permissions" variant="outline"
-        onPress={() => void Linking.openSettings().catch(() => setError('Open permissions in device settings.'))} />}
-      <AccountButton label="Delete online account" variant="link" onPress={() => setDeletion({ password: '', error: '' })} />
-    </AccountScreen>;
+    if (id === 'pivotAccount') return session && <PrivacyAccountScreen email={session.email} name={name} onNameChange={setName}
+      busy={accountBusy} error={error} back={back} onSaveName={() => void saveAccountName()}
+      onChangePassword={() => { setError(''); go('pivotChangePassword'); }}
+      onOnboarding={() => go('pivotSetup')}
+      onExport={() => void exportProfile()}
+      onPermissions={() => void Linking.openSettings().catch(() => setError('Open permissions in device settings.'))}
+      onDelete={() => setDeletion({ password: '', error: '' })} />;
+    if (id === 'pivotChangePassword') return session && <ChangePasswordScreen token={session.token} back={back} onUpdated={() => {
+      setSession(null);
+      setAccountNotice('Password updated. Log in with your new password.');
+      navigation.reset({ index: 1, routes: [{ name: signedOutHome }, { name: ids.login }] });
+    }} />;
     if (id === 'pivotNotifications') return <AccountScreen title="Notifications & reminders"
       subtitle="Reminders use your saved plans and the last forecast available on this device." back={back}>
       {!nativeFeatures ? <AccountMessage>Device notifications are unavailable in this build.</AccountMessage> : <>

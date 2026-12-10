@@ -153,6 +153,13 @@ export async function confirmPasswordReset(token: string, password: string) {
   await request(core(), '/api/v1/auth/password-reset/confirm', { body: { token, password } });
 }
 
+export async function changePassword(token: string, currentPassword: string, newPassword: string) {
+  await request(core(), '/api/v1/auth/change-password', {
+    token,
+    body: { current_password: currentPassword, new_password: newPassword },
+  });
+}
+
 export async function updateAccountName(token: string, name: string) {
   const profile = object(await request(core(), '/api/v1/auth/me', { token, method: 'PATCH', body: { name } }));
   if (typeof profile.name !== 'string' || !profile.name.trim()) throw new ApiError(502, 'The service did not return your updated name.');
@@ -438,7 +445,7 @@ function parseAssessment(data: Record<string, unknown>, { start, end }: TimeRang
 
 export type LocalEvent = {
   id: number; title: string; description: string; category: string; location: string;
-  format: 'online' | 'in_person' | null; time: TimeRange | null; point: Point | null;
+  format: 'online' | 'in_person' | null; time: TimeRange | null; point: Point | null; posterUrl?: string;
 };
 type IntegrationResult<T> = { status: 'available'; data: T }
   | { status: 'unavailable' | 'not_configured' | 'location_required' | 'time_required' | 'not_applicable'; httpStatus?: number };
@@ -463,15 +470,16 @@ const validEventId = (id: unknown): id is number => typeof id === 'number' && Nu
 const eventText = (value: unknown) => typeof value === 'string' ? value.trim() : '';
 function parseEvent(raw: unknown, expected?: number): LocalEvent {
   const { id, title, status, description, category, location, event_format: format, starts_at: start, ends_at: end,
-    latitude: lat, longitude: lon } = object(raw);
+    latitude: lat, longitude: lon, poster_url: posterUrl } = object(raw);
   if (!validEventId(id) || (expected !== undefined && id !== expected) || !eventText(title) || status !== 'published') {
     throw serviceFailure('LocalLoop', 502);
   }
   const point = { lat, lon };
+  const safePoster = typeof posterUrl === 'string' && /^https:\/\/[^\s]+$/i.test(posterUrl.trim()) ? posterUrl.trim() : undefined;
   return { id, title: eventText(title), description: eventText(description), category: eventText(category), location: eventText(location),
     format: format === 'online' || format === 'in_person' ? format : null,
     time: isInstant(start) && isInstant(end) && Date.parse(start) < Date.parse(end) ? { start, end } : null,
-    point: isPoint(point) ? point : null };
+    point: isPoint(point) ? point : null, ...(safePoster ? { posterUrl: safePoster } : {}) };
 }
 
 function eventsRequest(path: string, token: string) {

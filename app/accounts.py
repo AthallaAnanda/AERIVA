@@ -36,6 +36,11 @@ class ConfirmDeletion(BaseModel):
     password: Annotated[str, Field(min_length=1, max_length=128)]
 
 
+class PasswordChange(BaseModel):
+    current_password: Annotated[str, Field(min_length=1, max_length=128)]
+    new_password: Annotated[str, Field(min_length=12, max_length=128)]
+
+
 class ResetRequest(BaseModel):
     email: EmailStr
 
@@ -197,6 +202,28 @@ def install_account_routes(app, db, user, account_model, send):
             deleted = conn.execute("DELETE FROM account WHERE id=? AND session_key IS ? AND password_hash=? AND role='user'",
                                    (account_id, account["session_key"], row["password_hash"])).rowcount
         if not deleted:
+            raise Error(409, "ACCOUNT_CHANGED", "Akun berubah. Silakan masuk kembali.")
+
+    @app.post("/api/v1/auth/change-password", tags=["Akun"], status_code=204)
+    def change_password(data: PasswordChange, account=Depends(user)):
+        account_id = active_member(account)
+        with db.transaction() as conn:
+            row = conn.execute("SELECT password_hash FROM account WHERE id=? AND session_key IS ?",
+                               (account_id, account["session_key"])).fetchone()
+        with hash_slots:
+            valid = row and passwords.verify(data.current_password, row["password_hash"])
+        if not valid:
+            raise Error(403, "INVALID_CREDENTIALS", "Kata sandi saat ini salah.")
+        with hash_slots:
+            updated_hash = passwords.hash(data.new_password)
+        with db.transaction(write=True) as conn:
+            updated = conn.execute(
+                "UPDATE account SET password_hash=?, session_key=? WHERE id=? AND session_key IS ? AND password_hash=? AND role='user'",
+                (updated_hash, secrets.token_hex(16), account_id, account["session_key"], row["password_hash"]),
+            ).rowcount
+            if updated:
+                conn.execute("DELETE FROM password_reset WHERE account_id=?", (account_id,))
+        if not updated:
             raise Error(409, "ACCOUNT_CHANGED", "Akun berubah. Silakan masuk kembali.")
 
     def send_recovery(email):

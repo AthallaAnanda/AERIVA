@@ -37,6 +37,14 @@ class Event(BaseModel):
     latitude: float | None = Field(None, ge=-90, le=90)
     longitude: float | None = Field(None, ge=-180, le=180)
     venue_type: str | None = None
+    poster_file: str | None = None
+    poster_url: str | None = None
+
+    def model_post_init(self, __context):
+        if self.poster_file and not self.poster_url:
+            base = getenv("LOCALLOOP_BASE_URL", "").rstrip("/")
+            if base.startswith("https://"):
+                self.poster_url = f"{base}/api/events/{self.id}/poster"
 
 
 class Location(BaseModel):
