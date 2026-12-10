@@ -65,7 +65,7 @@ async function request(base: string, path: string, options: { token?: string; bo
 }
 
 const core = () => process.env.EXPO_PUBLIC_AERIVA_BASE_URL || 'https://apayapapaya.stei.site';
-const integrator = () => process.env.EXPO_PUBLIC_INTEGRATION_URL || '';
+const integrator = () => process.env.EXPO_PUBLIC_INTEGRATION_URL || 'https://apayapapaya.stei.site';
 export const hasIntegrationUrl = Boolean(integrator());
 const activityService = () => process.env.EXPO_PUBLIC_ACTIVITY_URL || '';
 export const hasRouteAirUrl = Boolean(activityService());
