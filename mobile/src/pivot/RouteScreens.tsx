@@ -133,12 +133,11 @@ export function SnapshotReadings({ forecast, light }: { forecast?: ForecastSnaps
 const categories = ['0–50', '51–100', '101–150', '151–200', '201–300', '301+'];
 const percent = (fraction: number) => `${Math.floor(fraction * 100 + 1e-8)}%`;
 const duration = (ms: number) => ms > 0 && ms < 60_000 ? '<1 min' : `${Math.round(ms / 60_000)} min`;
-type AirResult = ReturnType<typeof summarizeRouteAir>;
-export function ActivityAirPanel({ activity, hasGps, token, load, report }: {
-  activity: SavedActivity; hasGps: boolean; token?: string; load: Recorder['loadAnalysisTrace']; report: (result: AirResult | undefined) => void;
+export function ActivityAirPanel({ activity, hasGps, token, load, save }: {
+  activity: SavedActivity; hasGps: boolean; token?: string; load: Recorder['loadAnalysisTrace']; save: Recorder['saveRouteAir'];
 }) {
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<(AirResult & { checkedAt: string })>();
+  const result = activity.routeAir;
   const [error, setError] = useState('');
   const [shareError, setShareError] = useState(false);
   const active = useRef(true);
@@ -146,11 +145,11 @@ export function ActivityAirPanel({ activity, hasGps, token, load, report }: {
     active.current = true;
     return () => { active.current = false; };
   }, []);
-  if (!hasGps) return <Row title="Air along route" subtitle="No recorded GPS route. Area forecasts and route analysis are separate." />;
-  if (!hasRouteAirUrl) return <Row title="Air along route" subtitle="Route-air service is not configured." />;
+  if (!result && !hasGps) return <Row title="Air along route" subtitle="No recorded GPS route. Area forecasts and route analysis are separate." />;
+  if (!result && !hasRouteAirUrl) return <Row title="Air along route" subtitle="Route-air service is not configured." />;
   const analyse = async () => {
     if (!token || busy) return;
-    setBusy(true); setError(''); setResult(undefined); report(undefined);
+    setBusy(true); setError('');
     try {
       const plan = routeAirPlan(await load(activity.id), activity);
       if (!active.current) return;
@@ -166,7 +165,8 @@ export function ActivityAirPanel({ activity, hasGps, token, load, report }: {
       const source = await getRouteAir(token, cells);
       if (!active.current) return;
       const summary = summarizeRouteAir(plan, source.readings);
-      setResult({ ...summary, checkedAt: source.checkedAt }); report(summary);
+      const saved = await save(activity.id, { ...summary, checkedAt: source.checkedAt });
+      if (!saved && active.current) setError('The route-air estimate could not be saved.');
     } catch (failure) {
       if (active.current) setError(failure instanceof ApiError && failure.status === 401 ? 'Sign in again to load route air.'
         : failure instanceof ApiError && failure.status === 429 ? 'Route air is rate-limited. Try again in a minute.'
@@ -175,9 +175,13 @@ export function ActivityAirPanel({ activity, hasGps, token, load, report }: {
   };
   return <View style={s.box}>
     <Label>Air along route</Label>
-    <Label muted small>Only coarse model cells and time blocks are requested, not your raw GPS trail.</Label>
-    {!token && <Label muted>Sign in to check the route-air model.</Label>}
-    <Button secondary disabled={!token || busy} onPress={() => void analyse()}>{busy ? 'Checking route air…' : result ? 'Recheck route air' : 'Analyse route air'}</Button>
+    {hasGps && hasRouteAirUrl && <>
+      <Label muted small>Only coarse model cells and time blocks are requested, not your raw GPS trail.</Label>
+      {!token && <Label muted>Sign in to check the route-air model.</Label>}
+      <Button secondary disabled={!token || busy} onPress={() => void analyse()}>
+        {busy ? 'Checking route air…' : result ? 'Recheck route air' : 'Analyse route air'}
+      </Button>
+    </>}
     {!!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
     {result && <>
       <Label>{result.aq == null ? 'Not enough coverage to estimate a session AQI' : `${result.aq} average US AQI · model estimate`}</Label>

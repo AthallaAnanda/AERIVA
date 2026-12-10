@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cellKey, routeAirPlan, summarizeRouteAir } from '../src/pivot/routeAir.ts';
-import { fitMap, hasRouteLine, project, routeOffset, shiftMap, visibleTiles, world } from '../src/pivot/routeGeometry.ts';
+import { fitMap, hasRouteLine, project, routeOffset, scaledTiles, shiftMap, visibleTiles, world, zoomMap } from '../src/pivot/routeGeometry.ts';
 import { fetchOfflineMap, mapProvider, routeTilePlan, tileKey } from '../src/pivot/routeTiles.ts';
 
 const epoch = Date.UTC(2026, 11, 10);
@@ -77,6 +77,20 @@ test('the map fits a dateline crossing and requests only valid visible tile indi
   assert.ok(tiles.every(tile => tile.x >= 0 && tile.x < 2 ** tile.z && tile.y >= 0 && tile.y < 2 ** tile.z));
   assert.equal(shiftMap(camera, 0, 1e9).y, 0);
   assert.ok(world({ lat: 90, lon: 180 }).y >= 0);
+});
+
+test('pinching preserves the point under moving fingers and tile indices stay integral', () => {
+  const point = { lat: -6.18, lon: 106.83 };
+  const width = 390, height = 600;
+  const camera = shiftMap({ ...world(point), zoom: 12 }, 34, -50);
+  const anchor = project(point, camera, width, height);
+  const x = anchor.x - width / 2, y = anchor.y - height / 2;
+  const zoomed = zoomMap(camera, 0.6, x, y, x + 11, y - 22);
+  const next = project(point, zoomed, width, height);
+  assert.ok(Math.abs(next.x - anchor.x - 11) < 1e-6 && Math.abs(next.y - anchor.y + 22) < 1e-6);
+  assert.equal(zoomMap(zoomed, 100).zoom, 17);
+  assert.equal(zoomMap(zoomed, -100).zoom, 1);
+  assert.ok(scaledTiles(zoomed, width, height).every(tile => tile.z === 12 && Number.isInteger(tile.x) && Number.isInteger(tile.y) && tile.size > 256));
 });
 
 test('local route guidance measures against lines, never across a recording gap', () => {

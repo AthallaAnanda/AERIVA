@@ -5,6 +5,7 @@ const step = 2 / 5;
 const blockMs = 3 * 3600_000;
 const maximumGapMs = 30_000;
 export const routeAirCoverage = 0.75;
+export type SavedRouteAir = ReturnType<typeof summarizeRouteAir> & { checkedAt: string };
 export type AirCell = { row: number; col: number; at: number };
 export type AirReading = AirCell & { aq: number | null; pm25: number | null };
 type Block = AirCell & { ms: number; splits: Map<number, number> };

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import type { Session } from '../domain';
 import { dayTime } from '../domain';
-import { newDraft } from './recordingModel';
+import { manualDistanceMetres, newDraft } from './recordingModel';
 import type { Draft, ForecastSnapshot, Intervals, Mode, Point, SavedActivity, Sport } from './recordingModel';
 import type { LocalRoute } from './routeGeometry';
 import type { OfflineMap } from './routeTiles';
@@ -39,6 +39,7 @@ export function useRecorder(owner?: string) {
   const [gpsUnavailable, setGpsUnavailable] = useState(false);
   const [draft, showDraft] = useState<Draft | null>(null);
   const [history, setHistory] = useState<SavedActivity[]>([]);
+  const [monthlyGoal, setMonthlyGoal] = useState<number | null>(null);
   const [routes, setRoutes] = useState<Omit<LocalRoute, 'points'>[]>([]);
   const [publications, setPublications] = useState<{ id: string; card: CardDraft }[]>([]);
   const [trace, setTrace] = useState<Point[]>([]);
@@ -60,11 +61,13 @@ export function useRecorder(owner?: string) {
     if (!owner || !enabled) return;
     const version = ++generation.current;
     const store = await recorderStore();
-    const [current, list, savedRoutes, shared] = await Promise.all([store.draft(owner), includeHistory ? store.list(owner) : undefined,
-      includeHistory ? store.routes(owner) : undefined, includeHistory ? store.publications(owner) : undefined]);
+    const [current, list, savedRoutes, shared, goal] = await Promise.all([store.draft(owner), includeHistory ? store.list(owner) : undefined,
+      includeHistory ? store.routes(owner) : undefined, includeHistory ? store.publications(owner) : undefined,
+      includeHistory ? store.monthlyGoal(owner) : undefined]);
     const points = current ? await store.trace(owner, current.id) : [];
     if (version === generation.current) {
       showDraft(current); if (list) setHistory(list); if (savedRoutes) setRoutes(savedRoutes); if (shared) setPublications(shared); setTrace(points);
+      if (goal !== undefined) setMonthlyGoal(goal);
     }
   }, [enabled, owner]);
   const reload = useCallback(async () => {
@@ -126,12 +129,12 @@ export function useRecorder(owner?: string) {
 
   return {
     enabled, unavailableReason: !recorderAvailable ? 'native-build' as const : !owner ? 'account-identity' as const : undefined,
-    loading, busy, error, notice, draft, history, routes, publications, trace, gpsUnavailable, reload,
+    loading, busy, error, notice, draft, history, monthlyGoal, routes, publications, trace, gpsUnavailable, reload,
     start: (mode: Mode, sport: Sport, autoPause: boolean, planId?: string, routeId?: string, forecast?: ForecastSnapshot,
-      intervals?: Intervals) => work(async (store, scope) => {
+      intervals?: Intervals, outlook?: Draft['outlook']) => work(async (store, scope) => {
       if (mode === 'gps' && !await enableGps()) return false;
       setGpsUnavailable(false);
-      const draft = newDraft(newActivityId(), sport, mode, recorderClock(), { autoPause, planId, routeId, forecast, intervals });
+       const draft = newDraft(newActivityId(), sport, mode, recorderClock(), { autoPause, planId, routeId, forecast, intervals, outlook });
       await store.create(scope, draft);
       if (mode === 'gps') {
         try { await startGps(); }
@@ -176,6 +179,7 @@ export function useRecorder(owner?: string) {
       if (enabled && owner) await (await recorderStore()).heartRate(owner, id, at, bpm);
     },
     saveWeeklyGoal: (goal: WeeklyGoal | null) => work((store, scope) => store.putWeeklyGoal(scope, goal).then(() => true)),
+    saveMonthlyGoal: (metres: number | null) => work((store, scope) => store.putMonthlyGoal(scope, metres).then(() => true)),
     importFile: (title: string, digest: string, file: ActivityFile) => work(async (store, scope) => {
       if (!title.trim() || title.trim().length > 100 || !/^[a-f0-9]{64}$/.test(digest)) throw new InputError('Enter a valid title (1–100 characters).');
       return store.importFile(scope, newActivityId(), title.trim(), digest, file);
@@ -194,15 +198,25 @@ export function useRecorder(owner?: string) {
     markPublication: (id: string, theme: CardDraft['theme']) => work((store, scope) => store.markPublication(scope, id, theme)),
     clearPublication: (id: string) => work((store, scope) => store.clearPublication(scope, id).then(() => true)),
     remove: (id: string) => work((store, scope) => store.remove(scope, id).then(() => true)),
-    manual: (id: string, title: string, sport: Sport, day: string, start: string, duration: string) => work(async (store, scope) => {
+    saveCheckIn: (id: string, checkIn: NonNullable<SavedActivity['checkIn']>) => work(async (store, scope) => {
+      if (!await store.saveCheckIn(scope, id, checkIn)) throw new InputError('The activity is not saved on this device.');
+      return true;
+    }),
+    saveRouteAir: (id: string, routeAir: NonNullable<SavedActivity['routeAir']>) => work(async (store, scope) => {
+      if (!await store.saveRouteAir(scope, id, routeAir)) throw new InputError('The GPS activity is not saved on this device.');
+      return true;
+    }),
+    manual: (id: string, title: string, sport: Sport, day: string, start: string, duration: string, distance: string) => work(async (store, scope) => {
       const startedAt = dayTime(day.trim(), start.trim()), minutes = Number(duration.trim());
       const elapsedMs = minutes * 60_000, endedAt = startedAt + elapsedMs;
       if (!title.trim() || title.trim().length > 100 || !/^\d+$/.test(duration.trim()) ||
           !Number.isFinite(endedAt) || endedAt > Date.now() || minutes <= 0 || minutes > 1440) {
         throw new InputError('Enter a title and a past WIB date, start time and duration (1–1440 minutes).');
       }
+      const metres = manualDistanceMetres(distance);
+      if (metres == null) throw new InputError('Enter a distance from 0 to 1000 km, or leave it blank.');
       return store.manual(scope, { id, title: title.trim(), sport, source: 'manual',
-        startedAt, endedAt, elapsedMs, activeMs: elapsedMs, movingMs: 0, metres: 0, gaps: 0, laps: [], splits: [] });
+        startedAt, endedAt, elapsedMs, activeMs: elapsedMs, movingMs: 0, metres, gaps: 0, laps: [], splits: [] });
     }),
     importLegacy: (email: string, rows: Session[]) => work(async (store, scope) => {
       const data = rows.filter(row => typeof row.id === 'string' && row.id && Number.isFinite(row.start) &&

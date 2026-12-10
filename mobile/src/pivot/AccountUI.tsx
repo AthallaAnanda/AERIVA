@@ -62,13 +62,13 @@ export function AccountButton({ label, onPress, variant = 'primary', disabled }:
   </Pressable>;
 }
 
-export function AccountField({ label, password, ...props }: ComponentProps<typeof TextInput> & { label: string; password?: boolean }) {
+export function AccountField({ label, password, secureTextEntry, ...props }: ComponentProps<typeof TextInput> & { label: string; password?: boolean }) {
   const [revealed, setRevealed] = useState(false);
   const Icon = revealed ? EyeOff : Eye;
   return <View style={s.field}>
     <Text style={s.fieldLabel}>{label}</Text>
     <View>
-      <TextInput {...props} accessibilityLabel={label} secureTextEntry={password && !revealed}
+      <TextInput {...props} accessibilityLabel={label} secureTextEntry={password ? !revealed : secureTextEntry}
         placeholderTextColor={colors.muted} style={[s.input, password && s.passwordInput]} />
       {password && <Pressable accessibilityRole="button" accessibilityLabel={`${revealed ? 'Hide' : 'Show'} ${label.toLowerCase()}`}
         onPress={() => setRevealed(!revealed)} style={s.reveal}><Icon size={19} color={colors.muted} /></Pressable>}

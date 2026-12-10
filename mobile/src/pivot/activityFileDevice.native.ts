@@ -35,3 +35,14 @@ export async function exportActivityFile(format: 'gpx' | 'json', activity: Saved
       UTI: format === 'gpx' ? 'com.topografix.gpx' : 'public.json', dialogTitle: 'Export private activity' });
   } finally { try { file.delete(); } catch { /* OS cache cleanup remains available if the file is locked. */ } }
 }
+
+export async function shareSummaryCard(svg: string, stillOpen: () => boolean) {
+  if (!await isAvailableAsync()) throw new Error('This device cannot share summary cards.');
+  if (!stillOpen()) return;
+  const file = new File(Paths.cache, `AERIVA-summary-${newActivityId()}.svg`);
+  try {
+    file.create();
+    await file.write(svg);
+    if (stillOpen()) await shareAsync(file.uri, { mimeType: 'image/svg+xml', UTI: 'public.svg-image', dialogTitle: 'Share AERIVA summary' });
+  } finally { try { file.delete(); } catch { /* OS cache cleanup remains available if the file is locked. */ } }
+}

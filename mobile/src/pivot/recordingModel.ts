@@ -1,3 +1,6 @@
+import type { SavedRouteAir } from './routeAir.ts';
+import type { Coordinate } from './routeGeometry.ts';
+
 export const sports = ['Road running', 'Trail running', 'Cycling', 'Brisk walking', 'Hiking', 'Indoor running',
   'Indoor cycling', 'Swimming', 'Basketball', 'Futsal', 'Tennis', 'Badminton', 'Other sport'] as const;
 export type Sport = typeof sports[number];
@@ -12,6 +15,10 @@ export type ForecastSnapshot = {
   area: string; generatedAt: string; forHour: string; aq: number | null; pm25: number | null;
   heat: number | null; uv: number | null; rainChance: number | null;
 };
+export type RecordingOutlook = {
+  area: string; generatedAt?: string; publicPoint?: Coordinate;
+  hours: { at: string; aq: number | null; heat: number | null; rain: number | null }[];
+};
 export type Draft = {
   id: string; sport: Sport; mode: Mode; phase: 'running' | 'paused' | 'interrupted' | 'review';
   startedAt: number; endedAt?: number; clock: Clock; gpsFrom: number;
@@ -19,25 +26,47 @@ export type Draft = {
   segment: number; gaps: number; lastFix?: Point; lastSignalAt?: number;
   stationaryAt?: number; autoPause: boolean; autoPaused: boolean;
   laps: Marker[]; splits: Marker[]; planId?: string; routeId?: string; forecast?: ForecastSnapshot; intervals?: Intervals;
+  outlook?: RecordingOutlook;
 };
 export type SavedActivity = {
   id: string; title: string; sport: string; source: 'gps' | 'duration' | 'manual' | 'legacy' | 'imported';
   startedAt: number; endedAt: number; elapsedMs: number; activeMs: number; movingMs: number;
   metres: number; gaps: number; laps: Marker[]; splits: Marker[]; planId?: string; routeId?: string; forecast?: ForecastSnapshot; area?: string;
-  checkIn?: { rating: string; tags: string[] };
+  checkIn?: { rating: string; tags: string[]; note?: string };
+  routeAir?: SavedRouteAir;
   importFormat?: 'gpx' | 'tcx' | 'fit'; intervals?: Intervals;
 };
 
 export const noSignalMs = 30_000;
 export const canTrackSport = (sport: Sport) => sports.slice(0, 5).includes(sport);
 
+export function manualDistanceMetres(input: string) {
+  const text = input.trim().replace(',', '.');
+  if (!text) return 0;
+  if (!/^\d{1,4}(?:\.\d{1,3})?$/.test(text)) return null;
+  const metres = Math.round(Number(text) * 1000);
+  return metres <= 1_000_000 ? metres : null;
+}
+
 export function newDraft(id: string, sport: Sport, mode: Mode, clock: Clock,
-  options: { autoPause?: boolean; planId?: string; routeId?: string; forecast?: ForecastSnapshot; intervals?: Intervals } = {}): Draft {
+  options: { autoPause?: boolean; planId?: string; routeId?: string; forecast?: ForecastSnapshot; intervals?: Intervals; outlook?: RecordingOutlook } = {}): Draft {
   if (mode === 'gps' && !canTrackSport(sport)) throw new Error('GPS mode is not supported for this sport.');
   return { id, sport, mode, phase: 'running', startedAt: clock.wall, clock, gpsFrom: clock.wall,
     elapsedMs: 0, activeMs: 0, movingMs: 0, metres: 0, segment: 0, gaps: 0,
     autoPause: mode === 'gps' && Boolean(options.autoPause), autoPaused: false, laps: [], splits: [],
-    planId: options.planId, routeId: options.routeId, forecast: options.forecast, intervals: options.intervals };
+    planId: options.planId, routeId: options.routeId, forecast: options.forecast, intervals: options.intervals, outlook: options.outlook };
+}
+
+export function nextRecordingHours(outlook: RecordingOutlook | undefined, now: number) {
+  const horizon = now + 5 * 3_600_000;
+  return (outlook?.hours ?? []).filter(hour => {
+    const at = Date.parse(hour.at);
+    return at > now && at <= horizon && [hour.aq, hour.heat, hour.rain].some(value => value != null);
+  }).slice(0, 5);
+}
+
+export function recordingSplitTimes(splits: Draft['splits']) {
+  return splits.map((split, index) => split.movingMs - (splits[index - 1]?.movingMs ?? 0));
 }
 
 function breakTrace(draft: Draft): Draft {

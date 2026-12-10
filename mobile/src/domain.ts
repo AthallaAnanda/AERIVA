@@ -18,7 +18,7 @@ export type Session = { id: string; activity: Activity; city: City; area?: strin
 export type Preferences = {
   city: City; activity: Activity; sensitivity: Sensitivity[]; activeStart: string; activeEnd: string;
   departStart: string; departEnd: string; returnStart: string; returnEnd: string; activities?: string[];
-  area?: string; coordinates?: Point;
+  area?: string; coordinates?: Point; searchedPlace?: boolean;
   forecastPriorities?: Factor[]; activityReminders?: boolean;
 };
 export const defaults: Preferences = {

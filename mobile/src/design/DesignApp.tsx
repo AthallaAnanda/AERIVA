@@ -22,7 +22,7 @@ import type { BindNode, NodeBinding, PenNode } from './PenNative';
 import { PanelLayer } from './PanelLayer';
 import { getDevicePoint } from './deviceLocation';
 import { forecastBinding, forecastScreens, useLiveForecast } from './liveForecast';
-import { CourtButton, CourtFacilities, CourtFacilityDetail } from './CourtFacilities';
+import { CourtButton, CourtFacilities, CourtFacilityDetail, PartnerLight } from './CourtFacilities';
 import { LocalEventDetail, LocalEvents, VisitPreview } from './LocalEvents';
 import { CommuteDropdown, commuteOptions, commuteOptionLabel } from './CommuteDropdown';
 import { SessionHistory } from './SessionHistory';
@@ -35,7 +35,8 @@ import { PivotApp } from '../pivot/PivotApp';
 import { AccountButton, AccountField, AccountMessage, AccountScreen, AccountWelcome } from '../pivot/AccountUI';
 import { ForecastAreaScreen, OnboardingScreen } from '../pivot/OnboardingScreen';
 import { SignupScreen } from '../pivot/SignupScreen';
-import { colors, Label } from '../pivot/PivotUI';
+import { ResetPasswordScreen } from '../pivot/ResetPasswordScreen';
+import { colors, Label, Page } from '../pivot/PivotUI';
 import { bindDeviceOwner, forgetDeviceOwner, loadDeviceOwner } from '../pivot/deviceOwner';
 import type { RecordingIdentity } from '../pivot/recordingIdentity';
 import { keepRecorderOnSignOut } from '../pivot/useRecorder';
@@ -56,7 +57,7 @@ const ids = {
   checkin: 'u4Bn5U', savedCheckin: 'rDWlB', insights: 'DmI6a', facilities: 'YHaku', discover: 'BIrEz', profile: 'KQ0mI',
 };
 const defaultArea = 'Kebayoran Baru, Jakarta Selatan';
-type Place = { area: string; coordinates?: Point };
+type Place = { area: string; coordinates?: Point; searchedPlace?: boolean };
 const defaultPlace: Place = { area: defaultArea };
 const currentLocation = 'Current location';
 const formatPoint = ({ lat, lon }: Point) => `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
@@ -105,7 +106,7 @@ const fonts = {
 const legacyUI = demoMode || (__DEV__ && process.env.EXPO_PUBLIC_LEGACY_UI === '1');
 const signedInHome = legacyUI ? ids.home : 'pivot';
 const signedOutHome = legacyUI ? ids.login : 'pivotWelcome';
-const pivotRoutes = ['pivot', 'pivotWelcome', 'pivotSetup', 'pivotArea', 'pivotAccount', 'pivotNotifications'];
+const pivotRoutes = ['pivot', 'pivotWelcome', 'pivotSetup', 'pivotArea', 'pivotAccount', 'pivotNotifications', 'pivotReset'];
 const lightRoutes = new Set([...pivotRoutes, ids.login, ids.register, ids.reset]);
 const textStyle = { fontFamily: 'SFProText400', color: '#A1A1A6', fontSize: 14 };
 const fixtureDate = '2026-09-24';
@@ -322,7 +323,7 @@ export default function DesignApp() {
     const partnerPage = session && { token: session.token, signInAgain: legacyUI ? signOut : () => go(ids.login), back, top: insets.top, bottom: insets.bottom };
     if (id === 'localEvents') return partnerPage && <LocalEvents {...partnerPage} independent={independent}
       select={eventId => navigation.navigate('localEvent', { eventId, independent })} />;
-    if (id === 'localEvent') return partnerPage && eventId ? <LocalEventDetail key={eventId} {...partnerPage} id={eventId}
+    if (id === 'localEvent') return partnerPage && eventId ? <LocalEventDetail key={eventId} {...partnerPage} id={eventId} independent={independent}
       planVisit={independent ? undefined : () => navigation.navigate('visitFacility', { eventId })}
       target={independent ? {
         saved: Boolean(local.profile?.calendarEvents?.some(event => event.id === eventId)), error: local.error,
@@ -340,12 +341,11 @@ export default function DesignApp() {
       <CourtButton label="Kembali ke detail acara" onPress={back} />
       <CourtFacilities {...partnerPage} selectFacility={facilityId => navigation.navigate('courtFacility', { facilityId, eventId })} />
     </ScrollView> : null;
-    if (id === 'pivotFacilities') return partnerPage && <ScrollView contentContainerStyle={{ padding: 20, gap: 16,
-      paddingTop: insets.top + 16, paddingBottom: insets.bottom + 24 }}>
-      <CourtButton label="Kembali ke Explore" onPress={back} />
+    if (id === 'pivotFacilities') return partnerPage && <Page title="Public facilities" subtitle="CourtSlot · Public catalog"
+      back={back} backLabel="Kembali ke Explore">
       <CourtFacilities {...partnerPage} independent
         selectFacility={facilityId => navigation.navigate('courtFacility', { facilityId, independent: true })} />
-    </ScrollView>;
+    </Page>;
     if (id === 'visitPreview') return partnerPage && eventId && facilityId && slot
       ? <VisitPreview {...partnerPage} {...{ eventId, facilityId, slot }} /> : null;
     if (id === 'courtFacility') return partnerPage && facilityId ? <CourtFacilityDetail
@@ -429,7 +429,7 @@ export default function DesignApp() {
           return;
         }
         if (!isPoint(coordinates)) throw new Error('Invalid position');
-        accept({ area: currentLocation, coordinates });
+        accept({ area: currentLocation, coordinates, searchedPlace: undefined });
         setAreaQuery('');
       } catch {
         if (locationRequest.current === request && navigation.isFocused()) {
@@ -462,12 +462,13 @@ export default function DesignApp() {
       }} />;
     if (id === 'pivotArea') return <ForecastAreaScreen current={area} back={back} select={area => {
       setArea(area);
-      local.update(current => ({ preferences: { ...(current.preferences ?? defaults), area, city: areaCity(area), coordinates: undefined } }));
+      local.update(current => ({ preferences: { ...(current.preferences ?? defaults), area, city: areaCity(area), coordinates: undefined, searchedPlace: undefined } }));
       back();
     }} />;
     if (id === 'pivot') return (session || offlineOwner) && <PivotApp key={offlineOwner?.owner ?? session!.email}
       name={session?.name ?? offlineOwner!.name} identity={offlineOwner} remote={Boolean(session)}
-      area={area} coordinates={homePlace.coordinates} token={session?.token} profile={local.profile} forecast={forecast} nextPlan={nextPlan}
+       area={area} coordinates={homePlace.coordinates} privatePosition={Boolean(homePlace.coordinates && !homePlace.searchedPlace)} token={session?.token}
+       profile={local.profile} forecast={forecast} nextPlan={nextPlan}
       savePlan={(plan, replacing) => local.update(current => ({ plans: replacing
         ? (current.plans ?? []).map(item => item.id === replacing ? plan : item)
         : [...(current.plans ?? []), plan] }))}
@@ -477,7 +478,12 @@ export default function DesignApp() {
       removeCalendarEvent={eventId => local.update(current => ({
         calendarEvents: (current.calendarEvents ?? []).filter(event => event.id !== eventId),
       }))}
-      signOut={signOut} signInAgain={() => go(ids.login)} notice={error} chooseArea={openLocation}
+       signOut={signOut} signInAgain={() => go(ids.login)} notice={error} chooseArea={place => {
+         cancelLocation();
+         const selected = { ...place, searchedPlace: true };
+         setHomePlace(selected);
+         local.update(current => ({ preferences: { ...(current.preferences ?? defaults), ...selected, city: areaCity(place.area) } }));
+       }}
       locate={() => void locate(place => {
         setHomePlace(place);
         local.update(current => ({ preferences: { ...(current.preferences ?? defaults), ...place } }));
@@ -542,7 +548,7 @@ export default function DesignApp() {
         local.signIn(user.email, user.name);
         const saved = local.preferencesFor(user.email);
         const coordinates = isPoint(saved?.coordinates) ? saved.coordinates : undefined;
-        setHomePlace(coordinates ? { area: currentLocation, coordinates }
+         setHomePlace(coordinates ? { area: saved?.area || currentLocation, coordinates, searchedPlace: saved?.searchedPlace === true }
           : saved?.area && Object.hasOwn(referenceAreas, saved.area) ? { area: saved.area } : defaultPlace);
         setForecastOffset(0); setUpcomingOffset(0); setActivePlanId(undefined); setSavedPlan(false);
         setLoggedDay(localDay()); setSavedSessionId(undefined);
@@ -598,9 +604,13 @@ export default function DesignApp() {
         setPassword(''); setAccountNotice(''); go(ids.register);
       }} />
     </AccountScreen>;
+    if (!legacyUI && id === 'pivotReset') return <ResetPasswordScreen close={back}
+      login={() => { setResetRequested(false); navigation.popTo(ids.login); }}
+      requestLink={() => { setResetRequested(false); back(); }} />;
     if (!legacyUI && id === ids.reset) return resetRequested
       ? <AccountScreen title="Check your email" subtitle="If there’s a matching account and recovery is available, you’ll receive a reset link."
         back={() => setResetRequested(false)}>
+        <AccountButton label="Open reset link" onPress={() => go('pivotReset')} />
         <AccountButton label="Back to log in" variant="link" onPress={back} />
       </AccountScreen>
       : <AccountScreen title="Forgot your password?" subtitle="Enter your email address to request a password reset link." back={accountBusy ? undefined : back}>
@@ -608,6 +618,7 @@ export default function DesignApp() {
           autoCapitalize="none" autoCorrect={false} autoComplete="email" keyboardType="email-address" />
         {!!error && <AccountMessage error>{error}</AccountMessage>}
         <AccountButton label={accountBusy ? 'Sending…' : 'Send reset link'} disabled={accountBusy} onPress={() => void sendResetLink()} />
+        <AccountButton label="I already have a reset link" variant="link" disabled={accountBusy} onPress={() => go('pivotReset')} />
       </AccountScreen>;
     const saveAccountName = async () => {
       if (accountBusy) return;
@@ -870,7 +881,7 @@ export default function DesignApp() {
           if (editingLocation) {
             setHomePlace(pendingPlace);
             local.update(current => ({ preferences: { ...(current.preferences ?? defaults), area: pendingPlace.area,
-              city: areaCity(pendingPlace.area), coordinates: pendingPlace.coordinates } }));
+               city: areaCity(pendingPlace.area), coordinates: pendingPlace.coordinates, searchedPlace: pendingPlace.searchedPlace } }));
             back();
           } else go(ids.sensitivity);
         }, editingLocation ? 'Save location' : 'Continue');
@@ -1709,7 +1720,8 @@ export default function DesignApp() {
     if (!navigator.isReady()) return;
     const state = navigator.getRootState();
     if (!state) return;
-    setFocusedRoute(state.routes[state.index]?.name ?? '');
+    const active = state.routes[state.index];
+    setFocusedRoute((active?.params as RouteParams | undefined)?.independent ? 'pivotFacilities' : active?.name ?? '');
   };
   return <SafeAreaProvider><StatusBar style={light ? 'dark' : 'light'} />
     <View style={{ flex: 1, width: '100%', maxWidth: Platform.OS === 'web' ? light ? 430 : 390 : undefined,
@@ -1718,7 +1730,7 @@ export default function DesignApp() {
         if (offlineStart && deviceOwner) {
           const saved = local.preferencesFor(deviceOwner.email);
           const coordinates = isPoint(saved?.coordinates) ? saved.coordinates : undefined;
-          setHomePlace(coordinates ? { area: currentLocation, coordinates }
+           setHomePlace(coordinates ? { area: saved?.area || currentLocation, coordinates, searchedPlace: saved?.searchedPlace === true }
             : saved?.area && Object.hasOwn(referenceAreas, saved.area) ? { area: saved.area } : defaultPlace);
         }
         updateFocusedRoute();
@@ -1734,9 +1746,12 @@ export default function DesignApp() {
           </Stack.Screen>)}
           {Object.entries({ courtFacility: 'Detail fasilitas publik', localEvents: 'Acara LocalLoop', localEvent: 'Detail acara',
             visitFacility: 'Pilih fasilitas', visitPreview: 'Rencana kunjungan', pivotFacilities: 'Fasilitas CourtSlot' }).map(([id, title]) =>
-            <Stack.Screen key={id} name={id} options={{ title }}>
-              {({ navigation, route }) => <DesignRoute id={id} navigation={navigation}
-                render={(id, nav, insets) => renderScreen(id, nav, insets, route.params)} />}
+            <Stack.Screen key={id} name={id} options={({ route }) => ({ title,
+              ...(id === 'pivotFacilities' || route.params?.independent ? { contentStyle: { backgroundColor: colors.canvas } } : {}) })}>
+              {({ navigation, route }) => <PartnerLight.Provider value={id === 'pivotFacilities' || Boolean(route.params?.independent)}>
+                <DesignRoute id={id} navigation={navigation}
+                  render={(id, nav, insets) => renderScreen(id, nav, insets, route.params)} />
+              </PartnerLight.Provider>}
             </Stack.Screen>)}
           <Stack.Screen name="healthcareReference" options={{ title: 'Referensi kesehatan' }}>
             {({ navigation }) => <DesignRoute id="healthcareReference" navigation={navigation} render={renderScreen} />}

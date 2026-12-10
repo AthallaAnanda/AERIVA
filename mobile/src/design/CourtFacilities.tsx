@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { ApiError, courtSlotWindow, getFacilitySlots, getPublicFacilities, getPublicFacility, getSlotAssessment } from '../ApiService';
 import type { CourtSlot, PublicFacility } from '../ApiService';
+import { Button, colors, Field, Note, Page, Row } from '../pivot/PivotUI';
 
 const disclaimer = 'Ketersediaan dari CourtSlot; bukan konfirmasi reservasi.';
 const wib = { timeZone: 'Asia/Jakarta' };
@@ -32,6 +33,8 @@ export function useLoad<T>(load: () => Promise<T>) {
 export function CourtButton({ label, onPress, disabled = false, accessibilityLabel }: {
   label: string; onPress: () => void; disabled?: boolean; accessibilityLabel?: string;
 }) {
+  const light = useContext(PartnerLight);
+  if (light) return <Button secondary {...{ onPress, disabled, accessibilityLabel }}>{label}</Button>;
   return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel}
     accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
     style={({ pressed }) => [styles.button, (pressed || disabled) && { opacity: 0.55 }]}>
@@ -42,8 +45,10 @@ export function CourtButton({ label, onPress, disabled = false, accessibilityLab
 export function RequestStatus({ error, loading, reload, signInAgain }: {
   error?: ApiError; loading: string; reload: () => void; signInAgain: () => void;
 }) {
+  const light = useContext(PartnerLight);
+  const styles = usePartnerStyles();
   if (!error) return <View style={styles.loading}>
-    <ActivityIndicator color="#F5F5F7" />
+    <ActivityIndicator color={light ? colors.ink : '#F5F5F7'} />
     <Text accessibilityLiveRegion="polite" style={styles.body}>{loading}</Text>
   </View>;
   return <View style={styles.group}>
@@ -56,8 +61,7 @@ export function RequestStatus({ error, loading, reload, signInAgain }: {
 }
 
 function facilityMeta(facility: PublicFacility) {
-  const kind = Object.hasOwn(facilityTypes, facility.type) ? facilityTypes[facility.type] : 'Fasilitas publik';
-  return `${kind} · ${facility.status === 'open' ? 'Terbuka' : 'Ditutup'}`;
+  return `${facilityKind(facility)} · ${facility.status === 'open' ? 'Terbuka' : 'Ditutup'}`;
 }
 
 export function CourtFacilities({ token, signInAgain, selectFacility, openHealthcare, independent }: SessionProps & {
@@ -65,8 +69,32 @@ export function CourtFacilities({ token, signInAgain, selectFacility, openHealth
 }) {
   const load = useCallback(() => getPublicFacilities(token), [token]);
   const { data, error, reload } = useLoad(load);
+  const [query, setQuery] = useState('');
+  const [kind, setKind] = useState('');
+  const styles = usePartnerStyles();
+  if (independent) {
+    const term = query.trim().toLowerCase();
+    const items = data?.items ?? [];
+    const types = [...new Set(items.map(facilityKind))].sort();
+    const visible = items.filter(facility => (!kind || facilityKind(facility) === kind)
+      && `${facility.name} ${facility.address} ${facilityKind(facility)}`.toLowerCase().includes(term));
+    return <>
+      <Field label="Search facilities" value={query} onChangeText={setQuery} />
+      {!data ? <RequestStatus {...{ error, reload, signInAgain }} loading="Memuat fasilitas CourtSlot…" /> : <>
+        {!!types.length && <View accessibilityRole="radiogroup" accessibilityLabel="Facility type" style={styles.group}>
+          <Row title="All" selected={!kind} onPress={() => setKind('')} />
+          {types.map(type => <Row key={type} title={type} selected={kind === type} onPress={() => setKind(type)} />)}
+        </View>}
+        {visible.map(facility => <Row key={facility.id} title={facility.name}
+          subtitle={[facilityMeta(facility), facility.address].filter(Boolean).join(' · ')} onPress={() => selectFacility(facility.id)} />)}
+        {!visible.length && <Note>{items.length ? 'No matches. Change the search or category.' : 'Belum ada fasilitas publik di katalog CourtSlot.'}</Note>}
+        {data.hasMore && <Note>Menampilkan 100 fasilitas pertama dari CourtSlot.</Note>}
+        <CourtButton label="Muat ulang fasilitas" onPress={reload} />
+      </>}
+    </>;
+  }
   return <View style={styles.group}>
-    <Text accessibilityRole="header" style={styles.heading}>{openHealthcare || independent ? 'Fasilitas publik' : 'Pilih fasilitas CourtSlot'}</Text>
+    <Text accessibilityRole="header" style={styles.heading}>{openHealthcare ? 'Fasilitas publik' : 'Pilih fasilitas CourtSlot'}</Text>
     <Text style={styles.secondary}>Lihat slot fasilitas dari CourtSlot dan cek prakiraan lingkungan sebelum berkunjung.</Text>
     {openHealthcare && <CourtButton label="Referensi kesehatan (pratinjau)" onPress={openHealthcare} />}
     {!data ? <RequestStatus {...{ error, reload, signInAgain }} loading="Memuat fasilitas CourtSlot…" /> : <>
@@ -90,14 +118,14 @@ export function CourtFacilityDetail({ id, token, signInAgain, back, top, bottom,
   const { data, error, reload } = useLoad(load);
   const [day, setDay] = useState(0);
   const range = courtSlotWindow(day);
-  return <ScrollView contentContainerStyle={[styles.detail, { paddingTop: top + 16, paddingBottom: bottom + 24 }]}>
-    <CourtButton label="Kembali ke fasilitas publik" onPress={back} />
+  const styles = usePartnerStyles();
+  const content = <>
     {!data ? <RequestStatus {...{ error, reload, signInAgain }} loading="Memuat detail fasilitas…" /> : <>
-      <View style={styles.card}>
+      {independent ? <Row title={facilityMeta(data)} subtitle={data.address} /> : <View style={styles.card}>
         <Text accessibilityRole="header" style={styles.heading}>{data.name}</Text>
         <Text style={styles.body}>{facilityMeta(data)}</Text>
         <Text style={styles.secondary}>{data.address}</Text>
-      </View>
+      </View>}
       <Text accessibilityRole="header" style={styles.title}>Ketersediaan slot</Text>
       <Text style={styles.secondary}>{disclaimer}</Text>
       <Text accessibilityLiveRegion="polite" style={styles.body}>{date.format(new Date(range.start))} · WIB</Text>
@@ -107,6 +135,11 @@ export function CourtFacilityDetail({ id, token, signInAgain, back, top, bottom,
       </View>
       <Slots key={range.start} facility={data} {...{ token, signInAgain, selectVisitSlot, independent }} start={range.start} end={range.end} />
     </>}
+  </>;
+  if (independent) return <Page title={data?.name ?? 'Public facility'} subtitle="CourtSlot · Public facility"
+    back={back} backLabel="Kembali ke fasilitas publik">{content}</Page>;
+  return <ScrollView contentContainerStyle={[styles.detail, { paddingTop: top + 16, paddingBottom: bottom + 24 }]}>
+    <CourtButton label="Kembali ke fasilitas publik" onPress={back} />{content}
   </ScrollView>;
 }
 
@@ -120,6 +153,7 @@ function Slots({ facility, token, signInAgain, start, end, selectVisitSlot, inde
   const load = useCallback(() => getFacilitySlots(token, facility.id, { start, end }), [token, facility.id, start, end]);
   const { data, error, reload } = useLoad(load);
   const [selected, select] = useState<Slot>();
+  const styles = usePartnerStyles();
   const [, setClock] = useState(0);
   useEffect(() => {
     if (!independent || !data) return;
@@ -163,6 +197,7 @@ function SlotConditions({ token, signInAgain, slot, point }: SessionProps & {
 }) {
   const load = useCallback(() => getSlotAssessment(token, point, slot), [token, point, slot]);
   const { data, error, reload } = useLoad(load);
+  const styles = usePartnerStyles();
   return <View style={styles.group}>
     <Text accessibilityRole="header" style={styles.title}>Prakiraan AERIVA</Text>
     {!data ? <RequestStatus {...{ error, reload, signInAgain }} loading="Mengecek kondisi lingkungan slot…" /> : <>
@@ -175,6 +210,7 @@ function SlotConditions({ token, signInAgain, slot, point }: SessionProps & {
 export function AssessmentReadings({ data, partialMessage = 'Data prakiraan belum lengkap.' }: {
   data: Awaited<ReturnType<typeof getSlotAssessment>>; partialMessage?: string;
 }) {
+  const styles = usePartnerStyles();
   return <>
     <Text style={styles.secondary}>Open-Meteo · dibuat {stamp.format(new Date(data.generatedAt))} WIB</Text>
     {(data.partial || data.periods.length === 0) && <Text style={styles.body}>{partialMessage}</Text>}
@@ -188,7 +224,7 @@ export function AssessmentReadings({ data, partialMessage = 'Data prakiraan belu
   </>;
 }
 
-export const styles = StyleSheet.create({
+const styles = StyleSheet.create({
   detail: { paddingHorizontal: 20, gap: 16 },
   group: { gap: 12, width: '100%' },
   card: { gap: 8, padding: 16, borderWidth: 1, borderColor: '#38383A', borderRadius: 20, backgroundColor: '#1C1C1E' },
@@ -200,3 +236,19 @@ export const styles = StyleSheet.create({
   days: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   loading: { flexDirection: 'row', alignItems: 'center', gap: 10 },
 });
+
+function facilityKind(facility: PublicFacility) {
+  return Object.hasOwn(facilityTypes, facility.type) ? facilityTypes[facility.type] : 'Fasilitas publik';
+}
+
+export const PartnerLight = createContext(false);
+const lightStyles = {
+  ...styles,
+  ...StyleSheet.create({
+    card: { gap: 8, padding: 11, borderRadius: 16, backgroundColor: colors.surface },
+    title: { color: colors.ink, fontFamily: 'Inter_800ExtraBold', fontSize: 14 },
+    body: { color: colors.ink, fontFamily: 'Inter_400Regular', fontSize: 14 },
+    secondary: { color: colors.muted, fontFamily: 'Inter_400Regular', fontSize: 13, lineHeight: 19 },
+  }),
+};
+export const usePartnerStyles = () => useContext(PartnerLight) ? lightStyles : styles;

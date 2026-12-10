@@ -1,13 +1,46 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { advance, applyCommand, applyFixes, newDraft, performanceLabel } from '../src/pivot/recordingModel.ts';
+import { advance, applyCommand, applyFixes, manualDistanceMetres, newDraft, nextRecordingHours, performanceLabel, recordingSplitTimes } from '../src/pivot/recordingModel.ts';
 import { createRecordingStore } from '../src/pivot/recordingStore.ts';
 import { verifiedGeneration } from '../src/pivot/recordingIdentity.ts';
+import { summaryCard, summaryCardSvg } from '../src/pivot/summaryCard.ts';
 
 const epoch = Date.UTC(2026, 11, 10, 0, 0);
 const clock = (seconds, run = 'process-a', wall = epoch + seconds * 1000) => ({ wall, tick: seconds * 1000, run });
 const fix = (seconds, lon, accuracy = 5) => ({ at: epoch + seconds * 1000, lat: -6.2, lon, accuracy });
+
+test('recording insights show only upcoming forecast readings and completed kilometre times', () => {
+  const hour = (offset, aq) => ({ at: new Date(epoch + offset * 3600_000).toISOString(), aq, heat: null, rain: null });
+  const outlook = { area: 'Area', generatedAt: new Date(epoch).toISOString(), hours: [hour(-1, 99), hour(1, 0), hour(2, null), hour(3, 55), hour(6, 70)] };
+  assert.deepEqual(nextRecordingHours(outlook, epoch).map(row => row.aq), [0, 55]);
+  assert.deepEqual(nextRecordingHours(undefined, epoch), []);
+  assert.deepEqual(recordingSplitTimes([]), []);
+  assert.deepEqual(recordingSplitTimes([{ movingMs: 380000 }, { movingMs: 740000 }]), [380000, 360000]);
+});
+
+test('exported summary cards contain only aggregate metrics and optional modeled AQI', () => {
+  const activity = { title: '<script>private-name</script>', sport: 'Brisk walking', startedAt: epoch, id: 'private-id',
+    source: 'gps', activeMs: 780000, movingMs: 780000, metres: 2000, routeId: 'private-route',
+    checkIn: { rating: 'Tough', tags: [], note: 'private-note' } };
+  assert.equal(summaryCard(activity).distance, '2.00');
+  const without = summaryCardSvg(activity, 'dark');
+  const withAir = summaryCardSvg(activity, 'volt', 37);
+  assert.doesNotMatch(without, /US AQI estimate/);
+  assert.match(withAir, />37<.*[\s\S]*US AQI estimate/);
+  for (const svg of [without, withAir]) {
+    assert.doesNotMatch(svg, /private-name|private-id|private-route|private-note|<script>|Tough/);
+    assert.equal(svg.includes(String(epoch)), false);
+  }
+});
+
+test('manual distance accepts explicit decimals without substituting fabricated GPS measurements', () => {
+  assert.equal(manualDistanceMetres(''), 0);
+  assert.equal(manualDistanceMetres('4,875'), 4875);
+  assert.equal(manualDistanceMetres('4.8'), 4800);
+  for (const bad of ['-1', '1e3', '4.22.5', '1000.01', 'NaN']) assert.equal(manualDistanceMetres(bad), null);
+  assert.equal(performanceLabel('Road running', 4800, 0), '—');
+});
 
 test('manual pause keeps wall elapsed separate from active time and recovery never adds unknown time', () => {
   const base = newDraft('id-a', 'Road running', 'gps', clock(0));
@@ -102,6 +135,48 @@ test('cold start interrupts the old run and late callbacks cannot write into an 
   await store.discard('owner','id');
   assert.equal(await store.draft('owner'),null);
   assert.deepEqual(await store.trace('owner','id'),[]);
+});
+
+test('private check-ins update only the selected owner activity without changing its metrics', async t => {
+  const { store } = await sqlite(t);
+  await store.create('owner-a', newDraft('id', 'Brisk walking', 'duration', clock(0)));
+  await store.command('owner-a', 'id', 'finish', clock(60));
+  const original = await store.save('owner-a', 'id', 'Evening walk');
+  const checkIn = { rating: 'Okay', tags: ['Humidity'], note: 'Private note' };
+  assert.equal(await store.saveCheckIn('owner-b', 'id', checkIn), false);
+  assert.deepEqual(await store.detail('owner-a', 'id'), original);
+  assert.equal(await store.saveCheckIn('owner-a', 'id', checkIn), true);
+  assert.deepEqual(await store.detail('owner-a', 'id'), { ...original, checkIn });
+  assert.deepEqual(await store.list('owner-b'), []);
+  assert.deepEqual(await store.publications('owner-a'), []);
+});
+
+test('monthly distance targets are owner scoped and never default to a demo goal', async t => {
+  const { store } = await sqlite(t);
+  assert.equal(await store.monthlyGoal('owner-a'), null);
+  await store.putMonthlyGoal('owner-a', 25000);
+  await store.putMonthlyGoal('owner-b', 80000);
+  assert.equal(await store.monthlyGoal('owner-a'), 25000);
+  await assert.rejects(store.putMonthlyGoal('owner-a', 0));
+  await store.putMonthlyGoal('owner-a', null);
+  assert.equal(await store.monthlyGoal('owner-a'), null);
+  assert.equal(await store.monthlyGoal('owner-b'), 80000);
+});
+
+test('explicit air estimates update only the selected owner’s saved GPS activity', async t => {
+  const { store } = await sqlite(t);
+  await store.create('owner-a', newDraft('id-air', 'Road running', 'gps', clock(0)));
+  await store.locations('owner-a', 'id-air', [fix(4,106.8), fix(12,106.8004)], clock(12));
+  await store.command('owner-a', 'id-air', 'finish', clock(15));
+  const activity = await store.save('owner-a', 'id-air', 'Morning run');
+  const routeAir = { coverage: 0.8, pmCoverage: 0, traced: 0.8, aq: 51, pm25: null, categoryMs: [0, 8000, 0, 0, 0, 0],
+    splits: [], checkedAt: '2026-12-10T07:00:00Z' };
+  assert.equal(await store.saveRouteAir('owner-b', 'id-air', routeAir), false);
+  assert.deepEqual(await store.detail('owner-a', 'id-air'), activity);
+  assert.equal(await store.saveRouteAir('owner-a', 'id-air', routeAir), true);
+  assert.deepEqual((await store.list('owner-a'))[0], { ...activity, routeAir });
+  assert.equal((await store.trace('owner-a', 'id-air')).length, 2);
+  assert.deepEqual(await store.trace('owner-b', 'id-air'), []);
 });
 
 test('legacy import is explicit, one-time and cannot reassign a claimed journal to another owner', async t => {

@@ -1,10 +1,11 @@
 import { useCallback, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ScrollView, Text, TextInput, View } from 'react-native';
+import { ScrollView, Text, View } from 'react-native';
 import { getEventOutlook, getLocalEvent, getLocalEvents, getVisitPreview, referenceAreas } from '../ApiService';
 import type { CourtSlot, LocalEvent } from '../ApiService';
 import { localDay } from '../domain';
-import { AssessmentReadings, CourtButton, formatRange, RequestStatus, styles, useLoad } from './CourtFacilities';
+import { Button, Field, Note, Page, Row } from '../pivot/PivotUI';
+import { AssessmentReadings, CourtButton, formatRange, RequestStatus, usePartnerStyles, useLoad } from './CourtFacilities';
 
 type PageProps = { token: string; signInAgain: () => void; back: () => void; top: number; bottom: number };
 type Conditions = Awaited<ReturnType<typeof getEventOutlook>>['environment'];
@@ -16,7 +17,8 @@ const eventTime = ({ time }: LocalEvent) => {
   return `${day(time.start)}${endDay} · ${formatRange(time.start, time.end)}`;
 };
 
-function Page({ back, top, bottom, label, children }: Pick<PageProps, 'back' | 'top' | 'bottom'> & { label: string; children: ReactNode }) {
+function LegacyPage({ back, top, bottom, label, children }: Pick<PageProps, 'back' | 'top' | 'bottom'> & { label: string; children: ReactNode }) {
+  const styles = usePartnerStyles();
   return <ScrollView contentContainerStyle={[styles.detail, { paddingTop: top + 16, paddingBottom: bottom + 24 }]}>
     <CourtButton label={label} onPress={back} />
     {children}
@@ -30,56 +32,66 @@ export function LocalEvents({ token, signInAgain, select, independent, ...page }
   const { data, error, reload } = useLoad(load);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('');
+  const styles = usePartnerStyles();
   const term = query.toLowerCase().trim();
   const categories = [...new Set(data?.flatMap(event => event.category ? [event.category] : []) ?? [])].sort();
   const matches = data?.filter(event => (!category || category === event.category) &&
     [event.title, event.category, event.location].some(value => value.toLowerCase().includes(term)));
-  return <Page {...page} label={independent ? 'Kembali ke Explore' : 'Kembali ke Discover'}>
+  if (independent) return <Page title="Races & events" subtitle="LocalLoop · Public events" back={page.back} backLabel="Kembali ke Explore">
+    <Field label="Search events" value={query} onChangeText={setQuery} />
+    {!data ? <RequestStatus {...{ error, reload, signInAgain }} loading="Memuat acara LocalLoop…" /> : <>
+      {!!categories.length && <View accessibilityRole="radiogroup" accessibilityLabel="Event category" style={styles.group}>
+        <Row title="All" selected={!category} onPress={() => setCategory('')} />
+        {categories.map(value => <Row key={value} title={value} selected={category === value} onPress={() => setCategory(value)} />)}
+      </View>}
+      {matches?.map(event => <Row key={event.id} title={event.title} accessibilityLabel={`Lihat acara ${event.title}`}
+        subtitle={[event.category, eventTime(event), event.location].filter(Boolean).join(' · ')} onPress={() => select(event.id)} />)}
+      {!matches?.length && <Note>{data.length ? 'No matches. Change the search or category.' : 'Belum ada acara publik di LocalLoop.'}</Note>}
+      <CourtButton label="Muat ulang acara" onPress={reload} />
+    </>}
+  </Page>;
+  return <LegacyPage {...page} label="Kembali ke Discover">
     <Text accessibilityRole="header" style={styles.heading}>Acara LocalLoop</Text>
     <Text style={styles.secondary}>Cari acara publik dan cek prakiraan AERIVA sebelum berangkat.</Text>
     {!data ? <RequestStatus {...{ error, reload, signInAgain }} loading="Memuat acara LocalLoop…" /> : <>
       {!data.length && <Text style={styles.body}>Belum ada acara publik di LocalLoop.</Text>}
-      {independent && !!data.length && <>
-        <TextInput accessibilityLabel="Cari acara" placeholder="Cari acara" placeholderTextColor="#A1A1A6"
-          value={query} onChangeText={setQuery} style={[styles.card, styles.body, { minHeight: 48 }]} />
-        {!!categories.length && <View style={styles.days}>
-          <CourtButton label={category ? 'Semua kategori' : 'Semua kategori · dipilih'} onPress={() => setCategory('')} />
-          {categories.map(value => <CourtButton key={value} label={category === value ? `${value} · dipilih` : value}
-            onPress={() => setCategory(value)} />)}
-        </View>}
-        {!matches?.length && <Text style={styles.body}>Tidak ada acara yang cocok.</Text>}
-      </>}
-      {matches?.map(event => <View key={event.id} style={styles.card}>
+      {data.map(event => <View key={event.id} style={styles.card}>
         <Text style={styles.title}>{event.title}</Text>
         <Text style={styles.secondary}>{eventTime(event)}</Text>
         <CourtButton label="Lihat detail acara" accessibilityLabel={`Lihat acara ${event.title}`} onPress={() => select(event.id)} />
       </View>)}
       <CourtButton label="Muat ulang acara" onPress={reload} />
     </>}
-  </Page>;
+  </LegacyPage>;
 }
 
-export function LocalEventDetail({ id, token, signInAgain, planVisit, chooseArea, target, ...page }: PageProps & {
-  id: number; planVisit?: () => void; chooseArea: (pick: (area: string) => void) => void;
+export function LocalEventDetail({ id, token, signInAgain, planVisit, chooseArea, target, independent, ...page }: PageProps & {
+  id: number; planVisit?: () => void; chooseArea: (pick: (area: string) => void) => void; independent?: boolean;
   target?: { saved: boolean; toggle: (event: LocalEvent) => void; error?: string };
 }) {
   const load = useCallback(() => getLocalEvent(token, id), [token, id]);
   const { data: event, error, reload } = useLoad(load);
   const [showOutlook, setShowOutlook] = useState(false);
   const [area, setArea] = useState('');
+  const styles = usePartnerStyles();
   const canCheck = event?.format === 'in_person' && event.time && Date.parse(event.time.end) > Date.now();
-  return <Page {...page} label="Kembali ke acara LocalLoop">
+  const content = <>
     {!event ? <RequestStatus {...{ error, reload, signInAgain }} loading="Memuat detail acara…" /> : <>
-      <View style={styles.card}>
+      {independent ? <>
+        <Row title="Organizer schedule" subtitle={`${eventTime(event)} · ${event.format === 'online' ? 'Acara online' : event.location || 'Lokasi belum tersedia'}`} />
+        {!!event.description && <Note>{event.description}</Note>}
+      </> : <View style={styles.card}>
         <Text style={styles.secondary}>LocalLoop{event.category ? ` · ${event.category}` : ''}</Text>
         <Text accessibilityRole="header" style={styles.heading}>{event.title}</Text>
         <Text style={styles.body}>{eventTime(event)}</Text>
         <Text style={styles.secondary}>{event.format === 'online' ? 'Acara online' : event.location || 'Lokasi belum tersedia'}</Text>
         {!!event.description && <Text style={styles.body}>{event.description}</Text>}
-      </View>
+      </View>}
       {target && (target.saved || (event.time && Date.parse(event.time.end) > Date.now())) && <>
-        <CourtButton label={target.saved ? 'Hapus dari kalender latihan' : 'Simpan ke kalender latihan'} onPress={() => target.toggle(event)} />
-        <Text style={styles.secondary}>Disimpan di perangkat ini. Bukan pendaftaran acara.</Text>
+        <Button secondary={target.saved} onPress={() => target.toggle(event)}>
+          {target.saved ? 'Hapus dari kalender latihan' : 'Simpan ke kalender latihan'}
+        </Button>
+        <Note>Bukan pendaftaran acara. Target tersimpan hanya di perangkat ini.</Note>
         {!!target.error && <Text accessibilityRole="alert" style={styles.body}>{target.error}</Text>}
       </>}
       {canCheck ? <>
@@ -100,12 +112,16 @@ export function LocalEventDetail({ id, token, signInAgain, planVisit, chooseArea
         ? 'Outlook lokasi dan rencana kunjungan tidak berlaku untuk acara online.'
         : 'Outlook dan rencana kunjungan memerlukan acara tatap muka dengan jadwal yang belum berakhir.'}</Text>}
     </>}
-  </Page>;
+  </>;
+  if (independent) return <Page title={event?.title ?? 'Public event'} subtitle={`LocalLoop${event?.category ? ` · ${event.category}` : ''}`}
+    back={page.back} backLabel="Kembali ke acara LocalLoop">{content}</Page>;
+  return <LegacyPage {...page} label="Kembali ke acara LocalLoop">{content}</LegacyPage>;
 }
 
 function EventConditions({ token, id, signInAgain, area }: Pick<PageProps, 'token' | 'signInAgain'> & { id: number; area: string }) {
   const load = useCallback(() => getEventOutlook(token, id, area ? referenceAreas[area] : undefined), [token, id, area]);
   const { data, error, reload } = useLoad(load);
+  const styles = usePartnerStyles();
   return <View style={styles.group}>
     {!data ? <RequestStatus {...{ error, reload, signInAgain }} loading="Memeriksa kondisi lingkungan acara…" />
       : <><Environment result={data.environment} context="acara" /><CourtButton label="Muat ulang outlook acara" onPress={reload} /></>}
@@ -113,6 +129,7 @@ function EventConditions({ token, id, signInAgain, area }: Pick<PageProps, 'toke
 }
 
 function Environment({ result, context }: { result: Conditions; context: 'acara' | 'slot' }) {
+  const styles = usePartnerStyles();
   if (result.status === 'available') return <AssessmentReadings data={result.data} />;
   const text = result.status === 'location_required'
     ? context === 'acara' ? 'Koordinat acara belum tersedia.' : 'CourtSlot belum menyediakan koordinat fasilitas.'
@@ -128,9 +145,10 @@ export function VisitPreview({ token, signInAgain, eventId, facilityId, slot, ..
 }) {
   const load = useCallback(() => getVisitPreview(token, eventId, facilityId, slot), [token, eventId, facilityId, slot]);
   const { data, error, reload } = useLoad(load);
+  const styles = usePartnerStyles();
   const currentSlot = data?.availability.status === 'available' ? data.availability.data.slots.find(item =>
     item.unitId === slot.unitId && Date.parse(item.start) === Date.parse(slot.start) && Date.parse(item.end) === Date.parse(slot.end)) : undefined;
-  return <Page {...page} label="Kembali ke pilihan slot">
+  return <LegacyPage {...page} label="Kembali ke pilihan slot">
     <Text accessibilityRole="header" style={styles.heading}>Rencana kunjungan</Text>
     <Text style={styles.secondary}>Pratinjau saja. Tidak mendaftarkan acara atau memesan fasilitas.</Text>
     {!data ? <RequestStatus {...{ error, reload, signInAgain }} loading="Memuat rencana kunjungan…" /> : <>
@@ -157,5 +175,5 @@ export function VisitPreview({ token, signInAgain, eventId, facilityId, slot, ..
       </View>
       <CourtButton label="Perbarui rencana kunjungan" onPress={reload} />
     </>}
-  </Page>;
+  </LegacyPage>;
 }

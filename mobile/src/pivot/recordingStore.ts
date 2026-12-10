@@ -44,6 +44,7 @@ export async function createRecordingStore(db: Sql) {
     CREATE TABLE IF NOT EXISTS heart_sample (owner TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, bpm INTEGER NOT NULL,
       PRIMARY KEY(owner,id,at));
     CREATE TABLE IF NOT EXISTS weekly_goal (owner TEXT PRIMARY KEY, payload TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS monthly_distance_goal (owner TEXT PRIMARY KEY, metres INTEGER NOT NULL CHECK(metres BETWEEN 1 AND 1000000));
     CREATE TABLE IF NOT EXISTS activity_publication (owner TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL,
       PRIMARY KEY(owner,id));
   `);
@@ -165,6 +166,20 @@ export async function createRecordingStore(db: Sql) {
     list: (owner: string) => serialized(async () =>
       (await db.getAllAsync<Payload>('SELECT payload FROM activity WHERE owner = ? ORDER BY started DESC,id', owner)).map(decode<SavedActivity>)),
     detail: (owner: string, id: string) => serialized(() => find(owner, id)),
+    saveCheckIn: (owner: string, id: string, checkIn: NonNullable<SavedActivity['checkIn']>) => write(async () => {
+      const activity = await find(owner, id);
+      if (!activity) return false;
+      await db.runAsync('UPDATE activity SET payload=? WHERE owner=? AND id=?',
+        JSON.stringify({ ...activity, checkIn }), owner, id);
+      return true;
+    }),
+    saveRouteAir: (owner: string, id: string, routeAir: NonNullable<SavedActivity['routeAir']>) => write(async () => {
+      const activity = await find(owner, id);
+      if (!activity || (activity.source !== 'gps' && activity.source !== 'imported')) return false;
+      await db.runAsync('UPDATE activity SET payload=? WHERE owner=? AND id=?',
+        JSON.stringify({ ...activity, routeAir }), owner, id);
+      return true;
+    }),
     trace: (owner: string, id: string, limit = 1000) => serialized(async () =>
       (await db.getAllAsync<Payload>('SELECT payload FROM point WHERE owner = ? AND id = ? ORDER BY seq DESC LIMIT ?', owner, id, limit))
         .reverse().map(decode<Point>)),
@@ -255,6 +270,14 @@ export async function createRecordingStore(db: Sql) {
       if (!goal) { await db.runAsync('DELETE FROM weekly_goal WHERE owner=?', owner); return; }
       await db.runAsync('INSERT INTO weekly_goal VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET payload=excluded.payload',
         owner, JSON.stringify(goal));
+    }),
+    monthlyGoal: (owner: string) => serialized(async () =>
+      (await db.getFirstAsync<{ metres: number }>('SELECT metres FROM monthly_distance_goal WHERE owner=?', owner))?.metres ?? null),
+    putMonthlyGoal: (owner: string, metres: number | null) => write(async () => {
+      if (metres === null) { await db.runAsync('DELETE FROM monthly_distance_goal WHERE owner=?', owner); return; }
+      if (!Number.isSafeInteger(metres) || metres < 1 || metres > 1_000_000) throw new Error('Invalid monthly distance goal.');
+      await db.runAsync('INSERT INTO monthly_distance_goal VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET metres=excluded.metres',
+        owner, metres);
     }),
     publications: (owner: string) => serialized(async () => (await db.getAllAsync<Payload & { id: string }>(
       'SELECT id,payload FROM activity_publication WHERE owner=? ORDER BY id', owner)).map(row => ({ id: row.id, card: decode<CardDraft>(row) }))),

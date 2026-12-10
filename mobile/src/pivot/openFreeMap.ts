@@ -1,6 +1,6 @@
 import { VectorTile } from '@mapbox/vector-tile';
 import { PbfReader } from 'pbf';
-import { visibleTiles } from './routeGeometry.ts';
+import { scaledTiles } from './routeGeometry.ts';
 import type { Camera } from './routeGeometry.ts';
 import type { Tile } from './routeTiles.ts';
 
@@ -18,10 +18,7 @@ export type VectorTileDrawing = { shapes: MapShapes; names: { name: string; x: n
 type Fetch = typeof fetch;
 
 export function vectorViewport(camera: Camera, width: number, height: number) {
-  const z = Math.min(14, camera.zoom);
-  const scale = 2 ** (camera.zoom - z);
-  return visibleTiles({ ...camera, zoom: z }, width / scale, height / scale)
-    .map(tile => ({ ...tile, left: tile.left * scale, top: tile.top * scale, size: 256 * scale }));
+  return scaledTiles(camera, width, height, 14);
 }
 
 export function parseOpenFreeMap(bytes: Uint8Array): VectorTileDrawing {

@@ -33,6 +33,20 @@ export function shiftMap(camera: Camera, dx: number, dy: number): Camera {
   return { ...camera, x: camera.x - dx / size, y: clamp(camera.y - dy / size, 0, 1) };
 }
 
+export function zoomMap(camera: Camera, delta: number, x = 0, y = 0, toX = x, toY = y): Camera {
+  const zoom = clamp(camera.zoom + delta, 1, 17);
+  const size = 256 * 2 ** camera.zoom;
+  const next = 256 * 2 ** zoom;
+  return { zoom, x: camera.x + x / size - toX / next, y: clamp(camera.y + y / size - toY / next, 0, 1) };
+}
+
+export function scaledTiles(camera: Camera, width: number, height: number, maxZoom = 17) {
+  const z = Math.min(maxZoom, Math.floor(camera.zoom));
+  const scale = 2 ** (camera.zoom - z);
+  return visibleTiles({ ...camera, zoom: z }, width / scale, height / scale)
+    .map(tile => ({ ...tile, left: tile.left * scale, top: tile.top * scale, size: 256 * scale }));
+}
+
 export function project(point: Coordinate, camera: Camera, width: number, height: number) {
   const p = world(point), size = 256 * 2 ** camera.zoom;
   return { x: width / 2 + worldDelta(p.x, camera.x) * size, y: height / 2 + (p.y - camera.y) * size };

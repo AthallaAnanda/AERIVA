@@ -7,3 +7,7 @@ export async function exportActivityFile(_format: 'gpx' | 'json', _activity: Sav
   _points: Point[], _sensors: SensorSample[], _stillOpen: () => boolean) {
   throw new Error('Private file export requires Android or iOS.');
 }
+
+export async function shareSummaryCard(_svg: string, _stillOpen: () => boolean) {
+  throw new Error('Sharing a summary card requires Android or iOS.');
+}

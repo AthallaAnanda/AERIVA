@@ -139,6 +139,20 @@ export async function requestPasswordReset(email: string) {
   await request(core(), '/api/v1/auth/password-reset', { body: { email } });
 }
 
+export function resetTokenFromLink(value: string) {
+  const parts = value.trim().split('#');
+  if (parts.length !== 2 || !/^[A-Za-z0-9_-]{43}$/.test(parts[1])) return null;
+  try {
+    const url = new URL(parts[0]);
+    return url.origin === new URL(core()).origin && url.pathname === '/api/v1/auth/reset'
+      && !url.username && !url.password && !url.search ? parts[1] : null;
+  } catch { return null; }
+}
+
+export async function confirmPasswordReset(token: string, password: string) {
+  await request(core(), '/api/v1/auth/password-reset/confirm', { body: { token, password } });
+}
+
 export async function updateAccountName(token: string, name: string) {
   const profile = object(await request(core(), '/api/v1/auth/me', { token, method: 'PATCH', body: { name } }));
   if (typeof profile.name !== 'string' || !profile.name.trim()) throw new ApiError(502, 'The service did not return your updated name.');

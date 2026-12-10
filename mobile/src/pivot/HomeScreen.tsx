@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Bike, ChevronDown, ChevronRight, Footprints, Lock, Mountain, Route } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { LiveOutlookData, Point } from '../ApiService';
@@ -10,9 +10,11 @@ import { RouteMap } from './RouteMap';
 import type { LocalRoute } from './routeGeometry';
 import type { Sport } from './recordingModel';
 import { StravaBookmarkIcon, StravaShoeIcon } from './StravaIcons';
+import { MapSearch } from './MapSearch';
+import type { MapPlace } from './placeSearch';
 
-type Controls = { locate: () => void; chooseArea: () => void; chooseSport: () => void; record: () => void; weather: () => void;
-  plans: () => void; openRoute: (id: string) => void };
+type Controls = { locate: () => void; chooseArea: (place: MapPlace) => void; chooseSport: () => void; record: () => void; weather: () => void;
+  plans: () => void; calendar: () => void; openRoute: (id: string) => void };
 
 export function HomeScreen({ area, centre, position, sport, forecast, nextPlan, route, controls }: {
   area: string; centre?: Point; position?: Point; sport: Sport;
@@ -21,6 +23,12 @@ export function HomeScreen({ area, centre, position, sport, forecast, nextPlan, 
 }) {
   const insets = useSafeAreaInsets();
   const [cardHeight, setCardHeight] = useState(112);
+  const [search, setSearch] = useState(false);
+  useEffect(() => {
+    if (!search) return;
+    const handler = BackHandler.addEventListener('hardwareBackPress', () => { setSearch(false); return true; });
+    return () => handler.remove();
+  }, [search]);
   const top = Math.max(insets.top, 16) + 6;
   const bottom = Math.max(insets.bottom, 14) + 94;
   const controlsBottom = bottom + cardHeight + 12;
@@ -34,20 +42,20 @@ export function HomeScreen({ area, centre, position, sport, forecast, nextPlan, 
 
   return <View style={s.root}>
     <RouteMap key={`${centre?.lat}:${centre?.lon}:${position ? 'device' : 'district'}`}
-      fill controlsBottom={controlsBottom} centre={centre} position={position}
+      fill controlsBottom={controlsBottom} centre={centre} position={position ?? centre}
       publicArea={Boolean(centre && !position)} locate={controls.locate} />
-    <View style={[s.topBar, { top }]}>
+    {!search && <View style={[s.topBar, { top }]}>
       <Pressable accessibilityRole="button" accessibilityLabel={`Change sport: ${sport}`} onPress={controls.chooseSport} style={s.sport}>
         <SportIcon size={19} color={colors.ink} strokeWidth={2} /><ChevronDown size={13} color={colors.ink} strokeWidth={2} />
       </Pressable>
-      <Pressable accessibilityRole="button" accessibilityLabel={`Search locations. Current area: ${area}`} onPress={controls.chooseArea} style={s.location}>
+      <Pressable accessibilityRole="button" accessibilityLabel={`Search locations. Current area: ${area}`} onPress={() => setSearch(true)} style={s.location}>
         <Text style={s.locationText} numberOfLines={1}>Search locations</Text>
       </Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel="Open Plans" onPress={controls.plans} style={s.plans}>
         <StravaBookmarkIcon size={15} color={colors.ink} strokeWidth={2} /><Text style={s.planText}>Plan</Text>
       </Pressable>
-    </View>
-    {!!nextPlan && <Pressable accessibilityRole="button" onPress={controls.plans} style={[s.next, { top: top + 60 }]}>
+    </View>}
+    {!!nextPlan && <Pressable accessibilityRole="button" onPress={controls.calendar} style={[s.next, { top: top + 60 }]}>
       <View style={s.dot} /><Text style={[s.small, { flex: 1 }]} numberOfLines={1}>
         {`Next · ${nextPlan.title ?? nextPlan.activity} · ${localDay(nextPlan.start)} ${localClock(nextPlan.start)} WIB`}</Text>
       <ChevronRight size={14} color={colors.muted} />
@@ -72,6 +80,7 @@ export function HomeScreen({ area, centre, position, sport, forecast, nextPlan, 
           <Text style={s.meta} numberOfLines={1}>{route?.sport ?? sport}</Text></View>
         <View style={s.routeArrow}><ChevronRight size={18} color={colors.ink} strokeWidth={2.5} /></View>
       </View>
+      <View style={s.rule} />
       <View style={s.metrics}>
         <View style={s.metric}><Text style={s.metricValue}>{route && route.metres > 0 ? `${(route.metres / 1000).toFixed(2)} km` : '—'}</Text>
           <Text style={s.meta}>Distance</Text></View>
@@ -84,6 +93,7 @@ export function HomeScreen({ area, centre, position, sport, forecast, nextPlan, 
           <Text style={s.meta}>Visibility</Text></View>
       </View>
     </Pressable>
+    {search && <MapSearch area={area} top={top} select={controls.chooseArea} close={() => setSearch(false)} />}
   </View>;
 }
 
@@ -114,6 +124,7 @@ const s = StyleSheet.create({
   routeThumb: { width: 42, height: 42, borderRadius: 10, backgroundColor: colors.warm, alignItems: 'center', justifyContent: 'center' },
   routeTitle: { flexShrink: 1, fontSize: 17, lineHeight: 22, color: colors.ink, fontFamily: 'Inter_900Black', letterSpacing: -0.35 },
   routeArrow: { width: 32, height: 32, borderRadius: 16, backgroundColor: colors.yellow, alignItems: 'center', justifyContent: 'center' },
+  rule: { height: StyleSheet.hairlineWidth, backgroundColor: colors.line },
   metrics: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   metric: { flex: 1, minWidth: 0, gap: 2 },
   metricValue: { fontSize: 13, color: colors.ink, fontFamily: 'Inter_800ExtraBold' },

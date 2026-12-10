@@ -49,7 +49,7 @@ export function planScore(data: LiveOutlookData | undefined, start: number, end:
 }
 
 export function suggestedTimes(data: LiveOutlookData | undefined, day: string, duration: number, activity: Activity,
-  sensitivity: Sensitivity[], now = Date.now()) {
+  sensitivity: Sensitivity[], now = Date.now(), spread = false) {
   const candidates = (data?.periods ?? []).flatMap(period => {
     const start = Date.parse(period.start);
     if (start < now || localDay(start) !== day) return [];
@@ -57,5 +57,12 @@ export function suggestedTimes(data: LiveOutlookData | undefined, day: string, d
     const score = planScore(data, start, end, activity, sensitivity);
     return score ? [{ start, end, score }] : [];
   });
-  return candidates.sort((a, b) => b.score.score - a.score.score || a.start - b.start).slice(0, 3);
+  const ranked = candidates.sort((a, b) => b.score.score - a.score.score || a.start - b.start);
+  if (!spread) return ranked.slice(0, 3);
+  const spaced: typeof ranked = [];
+  for (const option of ranked) {
+    if (spaced.every(pick => Math.abs(pick.start - option.start) >= 2 * hourMs)) spaced.push(option);
+    if (spaced.length === 3) return spaced;
+  }
+  return [...spaced, ...ranked.filter(option => !spaced.includes(option))].slice(0, 3);
 }
