@@ -520,7 +520,6 @@ export function PlansScreen({ token, seed, sport, profile, history, back, save, 
       <Label muted small>Saved schedule. Check LocalLoop for updates.</Label>
       <Button secondary onPress={() => removeEvent(event.id)}>Remove event from calendar</Button>
     </View>)}
-    <Row title="Manage recurring routines" onPress={routines} />
     <Button onPress={() => {
       const date = selectedDay < localDay() ? localDay() : selectedDay;
       changeConfig({ date }); setPlannerAnchor(date);
