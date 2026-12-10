@@ -39,7 +39,7 @@ const featureStatus = {
   companion: { title: 'Web companion', subtitle: 'Read-only', note: 'No synced activities are available. Activities saved only on this device do not appear here.' },
 };
 type Forecast = { data?: LiveOutlookData; error?: Error; loading: boolean; reload: () => void };
-type ExternalScreen = 'plans' | 'events' | 'facilities' | 'profile' | 'notifications' | 'manual' | 'history';
+type ExternalScreen = 'events' | 'facilities' | 'profile' | 'notifications';
 type Props = {
   name: string; area: string; profile?: ProfileData; forecast: Forecast; nextPlan?: PlannedActivity;
   openExternal: (screen: ExternalScreen) => void; locate: () => void; chooseArea: (place: MapPlace) => void; signOut: () => void;
@@ -82,7 +82,7 @@ export function PivotApp(props: Props) {
              : tab === 'Activity' ? <ActivityScreen history={recorder.history} hasDraft={Boolean(recorder.draft)} record={record}
                loading={recorder.loading} monthlyGoal={recorder.monthlyGoal}
                editGoal={recorder.enabled && !recorder.loading ? () => navigation.navigate('MonthlyGoal') : undefined}
-               calendar={() => plans(true)} training={() => navigation.navigate('Training')} manual={() => recorder.enabled ? navigation.navigate('Manual') : openExternal('manual')}
+               calendar={() => plans(true)} training={() => navigation.navigate('Training')} manual={() => navigation.navigate('Manual')}
                devices={() => navigation.navigate('Devices')} open={id => navigation.navigate('Saved', { id })}>
               {nextPlan && <Row title="Prepare next planned activity" onPress={() => {
                 if (recorder.draft) return record();
@@ -90,7 +90,6 @@ export function PivotApp(props: Props) {
                 navigation.navigate('RecordPrep', { planId: nextPlan.id, routeId: nextPlan.routeId, place: planPlace(nextPlan) });
               }} />}
               {recorder.enabled && recorder.error && <Button secondary onPress={() => void recorder.reload()}>Reload local activities</Button>}
-              {!recorder.enabled && Boolean(props.profile?.sessions.length) && <Row title="Previous activity log" onPress={() => openExternal('history')} />}
               {recorder.enabled && !!props.profile?.sessions.length && (!confirmImport
                 ? <Row title="Copy previous activity log" subtitle="Optional · The original stays on this device" onPress={() => setConfirmImport(true)} />
                 : <><Label muted>Only continue if the older manual entries on this device are yours.</Label>
@@ -200,7 +199,7 @@ export function PivotApp(props: Props) {
       {({ navigation, route }) => <PlansScreen token={props.token} seed={route.params} sport={sport} profile={props.profile}
         history={recorder.history}
         back={navigation.goBack} save={props.savePlan} remove={props.removePlan} notice={props.planError}
-        routines={() => openExternal('plans')} openEvent={props.openCalendarEvent} removeEvent={props.removeCalendarEvent} routes={recorder.routes}
+        routines={() => navigation.goBack()} openEvent={props.openCalendarEvent} removeEvent={props.removeCalendarEvent} routes={recorder.routes}
         record={plan => {
           if (recorder.draft) return navigation.navigate('Recording');
           setSport(planSport(plan));
