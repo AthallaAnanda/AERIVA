@@ -31,6 +31,7 @@ import { ForecastAreaScreen, OnboardingScreen } from '../pivot/OnboardingScreen'
 import { SignupScreen } from '../pivot/SignupScreen';
 import { ChangePasswordScreen, PrivacyAccountScreen, ResetPasswordScreen } from '../pivot/ResetPasswordScreen';
 import { colors, Label, Page } from '../pivot/PivotUI';
+import { AnimatedSplash } from '../pivot/AnimatedSplash';
 import { bindDeviceOwner, forgetDeviceOwner, loadDeviceOwner } from '../pivot/deviceOwner';
 import type { RecordingIdentity } from '../pivot/recordingIdentity';
 import { keepRecorderOnSignOut } from '../pivot/useRecorder';
@@ -71,6 +72,7 @@ export default function DesignApp() {
   const [session, setSession] = useState<UserSession | null>(null);
   const [deviceOwner, setDeviceOwner] = useState<RecordingIdentity | null>(null);
   const [deviceOwnerReady, setDeviceOwnerReady] = useState(Platform.OS === 'web');
+  const [splashDone, setSplashDone] = useState(false);
   const leavingAccount = useRef(false);
   const [signingIn, setSigningIn] = useState(false);
   const [accountBusy, setAccountBusy] = useState(false);
@@ -447,11 +449,8 @@ export default function DesignApp() {
   if (fontError) return <SafeAreaProvider><View style={{ flex: 1, backgroundColor: colors.canvas, justifyContent: 'center', padding: 24 }}>
     <Text style={{ color: colors.ink }}>Font could not be loaded. Restart the app.</Text>
   </View></SafeAreaProvider>;
-  if (!loaded || !local.ready || !deviceOwnerReady) return <SafeAreaProvider><StatusBar style="dark" />
-    <View style={{ flex: 1, backgroundColor: colors.canvas, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={colors.ink} /></View>
-  </SafeAreaProvider>;
-
-  const offlineStart = Boolean(deviceOwner && deviceOwner.email === local.email && local.hasPreferences(deviceOwner.email));
+  const appReady = Boolean(loaded && local.ready && deviceOwnerReady);
+  const offlineStart = Boolean(appReady && deviceOwner && deviceOwner.email === local.email && local.hasPreferences(deviceOwner.email));
   const initial = offlineStart ? signedInHome : signedOutHome;
   const dismissDeletion = () => { if (!accountBusy) setDeletion(undefined); };
   const confirmDeletion = async () => {
@@ -479,6 +478,7 @@ export default function DesignApp() {
 
   return <SafeAreaProvider><StatusBar style="dark" />
     <View style={{ flex: 1, width: '100%', maxWidth: Platform.OS === 'web' ? 430 : undefined, alignSelf: 'center', backgroundColor: colors.canvas }}>
+      {appReady ? <>
       <NavigationContainer theme={DefaultTheme} ref={navigator} onReady={() => {
         if (offlineStart && deviceOwner) {
           const saved = local.preferencesFor(deviceOwner.email);
@@ -528,6 +528,8 @@ export default function DesignApp() {
           </PanelLayer>
         </View>}
       </Modal>
+      </> : null}
+      {!splashDone && <AnimatedSplash ready={appReady} fontLoaded={Boolean(loaded)} onFinish={() => setSplashDone(true)} />}
     </View>
   </SafeAreaProvider>;
 }
