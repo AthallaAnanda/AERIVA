@@ -22,6 +22,7 @@ const facilities: Record<City, { name: string; type: string; area: string }[]> =
     { name: 'RSUP Dr. Sardjito', type: 'Rumah sakit', area: 'Jl. Kesehatan, Sleman' },
     { name: 'Puskesmas Gondokusuman I', type: 'Puskesmas', area: 'Gondokusuman, Yogyakarta' },
   ],
+  Surabaya: [],
 };
 const articles = [
   { topic: 'Kualitas udara', title: 'Cara membaca indeks kualitas udara', body: 'US AQI merangkum kualitas udara dalam satu indeks. Semakin tinggi angkanya, semakin besar tingkat perhatian. Periksa juga waktu pembaruan dan sumbernya saat membandingkan lokasi.', source: 'AirNow', url: 'https://www.airnow.gov/aqi/aqi-basics/' },

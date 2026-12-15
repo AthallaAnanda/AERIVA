@@ -1,388 +1,535 @@
-import { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Linking, Platform, Text, View } from 'react-native';
-import { DarkTheme, NavigationContainer } from '@react-navigation/native';
+import { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, AppState, Linking, Modal, Platform, Share, Switch, Text, TextInput, View } from 'react-native';
+import { DefaultTheme, NavigationContainer, useNavigationContainerRef } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { useFonts } from 'expo-font';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import { validateSignIn } from '../ApiService';
-import { defaults, dayTime, sessionError } from '../domain';
-import type { Activity } from '../ApiService';
+import { Inter_400Regular } from '@expo-google-fonts/inter/400Regular';
+import { Inter_600SemiBold } from '@expo-google-fonts/inter/600SemiBold';
+import { Inter_700Bold } from '@expo-google-fonts/inter/700Bold';
+import { Inter_800ExtraBold } from '@expo-google-fonts/inter/800ExtraBold';
+import { Inter_900Black } from '@expo-google-fonts/inter/900Black';
+import { ApiError, authenticate, deleteAccount, demoMode, forecastDay, isPoint, referenceAreas, requestPasswordReset, updateAccountName, validateSignIn } from '../ApiService';
+import type { CourtSlot, Point, UserSession } from '../ApiService';
+import { defaults, localClock, localDay, toggle as toggleItem } from '../domain';
 import { useLocalProfile } from '../local';
-import { NativeNode, PenScreen, descendants, nodeText, screens } from './PenNative';
-import type { BindNode, NodeBinding, PenNode } from './PenNative';
+import { PanelLayer } from './PanelLayer';
+import { getDevicePoint } from './deviceLocation';
+import { useLiveForecast } from './liveForecast';
+import { CourtButton, CourtFacilities, CourtFacilityDetail, PartnerLight } from './CourtFacilities';
+import { LocalEventDetail, LocalEvents } from './LocalEvents';
+import { commuteOptions } from './CommuteDropdown';
+import { alertNames, alertSchedule } from './alertSchedule';
+import { deviceAlertPermission, supportsDeviceAlerts, syncDeviceAlerts } from './deviceAlerts';
+import { publishForecastWidget } from './forecastWidget';
+import { activityNames, dayMs, plansForDay, suggestedTimes } from './activityFlow';
+import { PivotApp } from '../pivot/PivotApp';
+import { AccountButton, AccountField, AccountMessage, AccountScreen, AccountWelcome } from '../pivot/AccountUI';
+import { ForecastAreaScreen, OnboardingScreen } from '../pivot/OnboardingScreen';
+import { SignupScreen } from '../pivot/SignupScreen';
+import { ChangePasswordScreen, PrivacyAccountScreen, ResetPasswordScreen } from '../pivot/ResetPasswordScreen';
+import { colors, Label, Page } from '../pivot/PivotUI';
+import { AnimatedSplash } from '../pivot/AnimatedSplash';
+import { bindDeviceOwner, forgetDeviceOwner, loadDeviceOwner } from '../pivot/deviceOwner';
+import type { RecordingIdentity } from '../pivot/recordingIdentity';
+import { keepRecorderOnSignOut } from '../pivot/useRecorder';
 
-const Stack = createNativeStackNavigator<Record<string, undefined>>();
-type Navigation = NativeStackNavigationProp<Record<string, undefined>>;
+type RouteParams = { facilityId?: string; eventId?: number; slot?: CourtSlot; independent?: boolean };
+type Routes = Record<string, RouteParams | undefined>;
+const Stack = createNativeStackNavigator<Routes>();
+type Navigation = NativeStackNavigationProp<Routes>;
 type Insets = ReturnType<typeof useSafeAreaInsets>;
-function DesignRoute({ id, navigation, render }: { id: string; navigation: Navigation; render: (id: string, navigation: Navigation, insets: Insets) => React.ReactNode }) {
+
+function DesignRoute({ id, navigation, render }: {
+  id: string; navigation: Navigation; render: (id: string, navigation: Navigation, insets: Insets) => React.ReactNode;
+}) {
   const insets = useSafeAreaInsets();
   return render(id, navigation, insets);
 }
-const ids = {
-  home: 'I4T1y', login: 'fnAuF', register: 'mhWiS', reset: 'CXrHS', intro: 'icT0O',
-  location: 'QWlQn', sensitivity: 'wz7Ho', activities: 'lC6bS', commute: 'rTJVR', summary: 'MgaDT',
-  upcoming: 'L0p0I5', logged: 'Hwy2r', plan: 'W0LVzV', log: 'Iclfq', detail: 'YbLpR',
-  checkin: 'u4Bn5U', savedCheckin: 'rDWlB', insights: 'DmI6a', facilities: 'YHaku', discover: 'BIrEz', profile: 'KQ0mI',
-};
-const tabScreens: Record<string, string> = { 'Tab Home': ids.home, 'Tab Journal': ids.upcoming, 'Tab Facilities': ids.facilities, 'Tab Discover': ids.discover, 'Tab Profile': ids.profile };
-const onboarding = [ids.intro, ids.location, ids.sensitivity, ids.activities, ids.commute, ids.summary];
-const activityLabels: Record<string, Activity> = { Running: 'Lari', Cycling: 'Bersepeda', Walking: 'Jalan kaki', Commute: 'Perjalanan harian' };
-const fonts = {
-  SFProText400: require('../../assets/pen/SFPro-Text-400.ttf'), SFProText500: require('../../assets/pen/SFPro-Text-500.ttf'),
-  SFProText600: require('../../assets/pen/SFPro-Text-600.ttf'), SFProText700: require('../../assets/pen/SFPro-Text-700.ttf'),
-  SFProDisplay400: require('../../assets/pen/SFPro-Display-400.ttf'), SFProDisplay500: require('../../assets/pen/SFPro-Display-500.ttf'),
-  SFProDisplay600: require('../../assets/pen/SFPro-Display-600.ttf'), SFProDisplay700: require('../../assets/pen/SFPro-Display-700.ttf'),
-};
-const textStyle = { fontFamily: 'SFProText400', color: '#A1A1A6', fontSize: 14 };
-const fixtureDate = '2026-09-24';
 
-function nativeNotice(title: string, message: string) {
-  if (Platform.OS === 'web') globalThis.alert(`${title}\n\n${message}`);
-  else Alert.alert(title, message);
-}
+const defaultArea = 'Kebayoran Baru, Jakarta Selatan';
+type Place = { area: string; coordinates?: Point; searchedPlace?: boolean };
+const defaultPlace: Place = { area: defaultArea };
+const currentLocation = 'Current location';
+const areaCity = (area: string) => area.includes('Bandung') ? 'Bandung' as const
+  : area.includes('Surabaya') ? 'Surabaya' as const : 'Jakarta' as const;
+
+const fonts = { Inter_400Regular, Inter_600SemiBold, Inter_700Bold, Inter_800ExtraBold, Inter_900Black };
+const signedInHome = 'pivot';
+const signedOutHome = 'pivotWelcome';
+const appRoutes = [
+  'pivot', 'pivotWelcome', 'login', 'register', 'reset',
+  'pivotSetup', 'pivotArea', 'pivotAccount', 'pivotChangePassword', 'pivotNotifications', 'pivotReset',
+] as const;
+const modalTextStyle = { fontFamily: 'Inter_400Regular', color: '#A1A1A6', fontSize: 14 };
 
 export default function DesignApp() {
   const [loaded, fontError] = useFonts(fonts);
   const local = useLocalProfile();
-  const [email, setEmail] = useState('rani@aeriva.app');
-  const [name, setName] = useState('Rani Prameswari');
-  const [password, setPassword] = useState('Aeriva24');
-  const [confirm, setConfirm] = useState('Aeriva24');
-  const [visiblePassword, setVisiblePassword] = useState(false);
+  const navigator = useNavigationContainerRef<Routes>();
+  const [session, setSession] = useState<UserSession | null>(null);
+  const [deviceOwner, setDeviceOwner] = useState<RecordingIdentity | null>(null);
+  const [deviceOwnerReady, setDeviceOwnerReady] = useState(Platform.OS === 'web');
+  const [splashDone, setSplashDone] = useState(false);
+  const leavingAccount = useRef(false);
+  const [signingIn, setSigningIn] = useState(false);
+  const [accountBusy, setAccountBusy] = useState(false);
+  const [deletion, setDeletion] = useState<{ password: string; error: string }>();
+  const [email, setEmail] = useState('');
+  const [name, setName] = useState('');
+  const [password, setPassword] = useState('');
   const [error, setError] = useState('');
-  const [area, setArea] = useState('Kebayoran Baru, Jakarta Selatan');
-  const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState('All');
-  const [topic, setTopic] = useState('All');
-  const [selectedDay, setSelectedDay] = useState(24);
-  const [selectedActivity, setSelectedActivity] = useState('Running');
-  const [duration, setDuration] = useState(30);
-  const [routineStart, setRoutineStart] = useState('07:00');
-  const [selectedWindow, setSelectedWindow] = useState('10:30');
-  const [customHour, setCustomHour] = useState('14');
-  const [customMinute, setCustomMinute] = useState('15');
-  const [logStart, setLogStart] = useState('11:04');
-  const [logEnd, setLogEnd] = useState('11:32');
-  const [logDate, setLogDate] = useState(fixtureDate);
-  const [comfort, setComfort] = useState('Neutral');
-  const [checked, setChecked] = useState<Record<string, boolean>>({});
-  const [clearedSessions, setClearedSessions] = useState(false);
-  const [savedSessionId, setSavedSessionId] = useState<string>();
-  const [savedPlan, setSavedPlan] = useState(false);
-  const [calendarReturn, setCalendarReturn] = useState(ids.logged);
-  const [areaReturn, setAreaReturn] = useState(ids.log);
-  const [pickerReturn, setPickerReturn] = useState(ids.plan);
-  const [viewReady, setViewReady] = useState(false);
+  const [accountNotice, setAccountNotice] = useState('');
+  const [resetRequested, setResetRequested] = useState(false);
+  const [homePlace, setHomePlace] = useState<Place>(defaultPlace);
+  const area = homePlace.area;
+  const setArea = (nextArea: string) => setHomePlace({ area: nextArea });
+  const forecast = useLiveForecast(session?.token, area, forecastDay(0), homePlace.coordinates);
+  const locationRequest = useRef<symbol | undefined>(undefined);
+  const cancelLocation = () => { locationRequest.current = undefined; };
+  const [choice, setChoice] = useState<{ title: string; options: string[]; pick: (value: string) => void } | { title: string; message: string }>();
+  const [alertsAllowed, setAlertsAllowed] = useState(false);
+  const nativeFeatures = supportsDeviceAlerts && !demoMode;
+  const nowProfile = session ? local.profile : undefined;
+  const currentForecast = !forecast.error ? forecast.data : undefined;
+  const snapshotScope = JSON.stringify([session?.email, area, homePlace.coordinates]);
+  const lastHome = useRef<{ scope: string; data?: typeof currentForecast } | undefined>(undefined);
+  const dismissChoice = () => setChoice(undefined);
 
   useEffect(() => {
-    void AsyncStorage.getItem('aeriva:design-preferences:v1').then(saved => {
-      if (saved) {
-        const value = JSON.parse(saved);
-        if (typeof value.area === 'string') setArea(value.area);
-        if (value.checked && typeof value.checked === 'object') setChecked(value.checked);
-      }
-    }).catch(() => undefined).finally(() => setViewReady(true));
-  }, []);
+    if (!nativeFeatures) return;
+    const check = () => { void deviceAlertPermission().then(setAlertsAllowed).catch(() => setAlertsAllowed(false)); };
+    check();
+    const subscription = AppState.addEventListener('change', state => { if (state === 'active') check(); });
+    return () => subscription.remove();
+  }, [nativeFeatures]);
+
   useEffect(() => {
-    if (viewReady) void AsyncStorage.setItem('aeriva:design-preferences:v1', JSON.stringify({ area, checked })).catch(() => undefined);
-  }, [area, checked, viewReady]);
-
-  const toggle = (key: string, initial = false) => setChecked(current => ({ ...current, [key]: !(current[key] ?? initial) }));
-  function renderScreen(id: string, navigation: Navigation, insets: Insets) {
-    const go = (target: string) => { setError(''); navigation.navigate(target); };
-    const back = () => { setError(''); navigation.canGoBack() ? navigation.goBack() : go(local.email ? ids.home : ids.login); };
-    const choose = (title: string, options: string[], pick: (value: string) => void) => {
-      if (Platform.OS === 'web') {
-        const result = globalThis.prompt(`${title}: ${options.join(' / ')}`, options[0]);
-        if (result && options.includes(result)) pick(result);
-      } else Alert.alert(title, undefined, [...options.map(value => ({ text: value, onPress: () => pick(value) })), { text: 'Cancel', style: 'cancel' }]);
-    };
-    const finishSetup = () => {
-      local.update({ preferences: { ...defaults, city: area.includes('Bandung') ? 'Bandung' : 'Jakarta', activity: activityLabels[selectedActivity] ?? 'Lari', sensitivity: ['air', 'heat'] } });
-      navigation.reset({ index: 0, routes: [{ name: ids.home }] });
-    };
-    const signIn = () => {
-      const invalid = validateSignIn(email, password);
-      if (invalid || (id === ids.register && (!name.trim() || confirm !== password))) {
-        setError(invalid?.message ?? 'Enter your name and confirm your password.');
-        return;
-      }
-      local.signIn(email.trim().toLowerCase(), name.trim());
-      go(id === ids.register || !local.profile?.preferences ? ids.intro : ids.home);
-    };
-    const savePlan = () => {
-      const date = `2026-09-${String(selectedDay).padStart(2, '0')}`;
-      const start = dayTime(date, selectedWindow);
-      if (!Number.isFinite(start)) { setError('Choose a valid time.'); return; }
-      local.update(current => ({ plans: [...(current.plans ?? []), { id: String(Date.now()), activity: activityLabels[selectedActivity] ?? 'Lari', start, end: start + duration * 60000, city: area.includes('Bandung') ? 'Bandung' : 'Jakarta' }] }));
-      setSavedPlan(true); go(ids.upcoming);
-    };
-    const saveSession = () => {
-      const start = dayTime(logDate, logStart), end = dayTime(logDate, logEnd);
-      const invalid = sessionError(start, end, local.profile?.sessions ?? []);
-      if (invalid) { setError(invalid); navigation.navigate('pWky7'); return; }
-      const sessionId = String(Date.now());
-      local.update(current => ({ sessions: [...current.sessions, { id: sessionId, activity: activityLabels[selectedActivity] ?? 'Lari', city: area.includes('Bandung') ? 'Bandung' : 'Jakarta', start, end, exposure: null }] }));
-      setSavedSessionId(sessionId); go(ids.logged);
-    };
-    const saveCheckin = () => {
-      const rating = comfort === 'Comfortable' ? 'Nyaman' : comfort === 'Uncomfortable' ? 'Kurang nyaman' : 'Cukup';
-      local.update(current => ({ sessions: current.sessions.map(session => session.id === savedSessionId ? { ...session, checkIn: { rating, tags: [], levels: { air: 1, heat: 2, uv: 3, rain: 0 } } } : session) }));
-      go(ids.savedCheckin);
-    };
-    const press = (onPress: () => void, label?: string): NodeBinding => ({ onPress, label });
-    const selectStyle = (selected: boolean) => ({ backgroundColor: selected ? '#F5F5F7' : '#2C2C2E', borderColor: selected ? '#F5F5F7' : '#38383A' });
-    const bind: BindNode = (node, ancestors) => {
-      const n = node.name ?? '';
-      const content = node.content ?? '';
-      const trail = ancestors.map(parent => parent.name ?? '').join('/');
-      const last = ancestors.at(-1)?.name ?? '';
-      const combined = `${trail}/${n}`;
-      if (node.sourceRef && n.startsWith('AV / Tab Bar')) return { style: { width: 350, maxWidth: '100%', alignSelf: 'center' } };
-      if (tabScreens[n]) return press(() => { setFilter('All'); setTopic('All'); setQuery(''); navigation.reset({ index: 0, routes: [{ name: tabScreens[n] }] }); }, n === 'Tab Journal' ? 'Activities' : n.replace('Tab ', ''));
-      if (n === 'Back' || n.startsWith('Close ') || n === 'Close' || n === 'Close Icon') return press(back, 'Back');
-      if (n === 'Scrim' || n.includes('scrim') || n === 'Modal backdrop') return press(back, 'Dismiss');
-      if (n === 'Tab Bar Wrapper') return { style: { justifyContent: 'center', alignItems: 'center' } };
-
-      // Real native inputs keep the typography, padding and field containers from the design.
-      if (node.type === 'text' && n === 'Value' && /Field (Full name|Email|Password|Confirm password)/i.test(trail)) {
-        const field = [...ancestors].reverse().find(parent => parent.name?.startsWith('Field '))?.name ?? '';
-        const isPassword = /password/i.test(field);
-        const value = /Full name/.test(field) ? name : /Email/.test(field) ? email : /Confirm/.test(field) ? confirm : password;
-        const change = /Full name/.test(field) ? setName : /Email/.test(field) ? setEmail : /Confirm/.test(field) ? setConfirm : setPassword;
-        return { input: { value, onChangeText: change, secureTextEntry: isPassword && !visiblePassword, autoCapitalize: /Full name/.test(field) ? 'words' : 'none', autoCorrect: false, keyboardType: /Email/.test(field) ? 'email-address' : 'default', accessibilityLabel: field.replace('Field ', '') } };
-      }
-      if (node.type === 'icon' && node.icon === 'eye') return press(() => setVisiblePassword(!visiblePassword), visiblePassword ? 'Hide password' : 'Show password');
-      if (n === 'Inline Error') return { style: { opacity: error ? 1 : 0 } };
-      if (n === 'Error Text' && error) return { content: error };
-      if (n === 'Invalid time error' && error) return { content: error };
-      if (n === 'Button Create account' || n === 'Button Log in') return press(signIn);
-      if (n === 'Login Alt') return press(() => go(ids.register));
-      if (n === 'Register Alt' || n === 'Forgot Alt') return press(() => go(ids.login));
-      if (n.startsWith('Forgot password')) return press(() => go(ids.reset));
-      if (n === 'Button Send reset link') return press(() => nativeNotice('Password recovery', 'Email recovery is not available for this local demo.'));
-
-      if (n === 'Button Continue' || n === 'Button Skip' || n === 'Area sentuh Skip') return press(() => go(onboarding[Math.min(onboarding.indexOf(id) + 1, onboarding.length - 1)]));
-      if (n === 'Button Explore my daily outlook') return press(finishSetup);
-      if (n.startsWith('Chip ') || (id === ids.sensitivity && node.type === 'frame' && node.children?.some(child => child.name === 'Checkbox'))) {
-        const initial = descendants(node).some(child => child.name === 'Selected' || child.icon === 'check');
-        const isSelected = checked[n] ?? initial;
-        return { onPress: () => toggle(n, initial), selected: isSelected, style: { borderColor: isSelected ? '#F5F5F7' : '#38383A' } };
-      }
-      if (n === 'Checkbox' && id === ids.sensitivity) {
-        const option = ancestors.at(-1)!;
-        const initial = descendants(option).some(child => child.icon === 'check');
-        const selected = checked[option.name!] ?? initial;
-        return { style: { backgroundColor: selected ? '#F5F5F7' : 'transparent' }, children: selected ? <LucideCheck /> : null };
-      }
-      if ((n === 'Selected' || n === 'Not selected' || n === 'Checkbox') && ancestors.some(parent => parent.name?.startsWith('Chip '))) {
-        const chip = [...ancestors].reverse().find(parent => parent.name?.startsWith('Chip '))!;
-        const initial = descendants(chip).some(child => child.name === 'Selected');
-        const isSelected = checked[chip.name!] ?? initial;
-        return { style: { backgroundColor: isSelected ? '#F5F5F7' : 'transparent' }, children: isSelected ? <LucideCheck /> : null };
-      }
-      if (n === 'GPS Option' || n === 'Confirm area and return') return press(() => {
-        if (n === 'Confirm area and return') go(areaReturn);
-        else choose('Location', ['Kebayoran Baru, Jakarta Selatan', 'Bandung, Coblong', 'Jakarta Pusat, Gambir'], setArea);
-      });
-      if (n === 'Back without changing area') return press(back);
-      if (/Use (my current|this) location|Use this area/i.test(nodeText(node)) && node.type === 'frame' && node.children?.length === 1) return press(() => {
-        if (/Use this area/i.test(nodeText(node))) go(areaReturn);
-        else choose('Location', ['Kebayoran Baru, Jakarta Selatan', 'Bandung, Coblong', 'Jakarta Pusat, Gambir'], setArea);
-      });
-      if (node.type === 'text' && /^(Search Value|Search placeholder|Search Placeholder)$/.test(n)) return { input: { value: query, onChangeText: setQuery, placeholder: content, accessibilityLabel: content } };
-      if (node.type === 'frame' && /Recent|Result|Location/.test(n) && /Bandung|Jakarta Pusat|Kebayoran Lama/.test(nodeText(node)) && !n.includes('Body') && node.children && node.children.length < 4) return press(() => { setArea(nodeText(node).includes('Bandung') ? 'Bandung, Coblong' : nodeText(node).includes('Kebayoran Lama') ? 'Kebayoran Lama, Jakarta Selatan' : 'Jakarta Pusat, Gambir'); });
-      if (node.type === 'text' && /Location$|Planned area value|Selected district|Area value/.test(n) && /Kebayoran/.test(content)) return { content: area };
-
-      if (n.startsWith('Select ') && /September 2026/.test(n)) {
-        const date = Number(n.match(/\d+/)?.[0] ?? 24);
-        return { onPress: () => setSelectedDay(date), selected: selectedDay === date };
-      }
-      if (/^Date \d+( · selected)?$/.test(n)) return { style: { backgroundColor: Number(n.match(/\d+/)?.[0]) === selectedDay ? '#F5F5F7' : 'transparent' } };
-      if (/^Day \d+/.test(n)) return { style: { color: Number(n.match(/\d+/)?.[0]) === selectedDay ? '#000000' : '#FFFFFF' } };
-      if (n === 'Avatar' && id === ids.home) return press(() => go(ids.profile));
-      if (n === 'Location Row') return press(() => go(ids.location));
-      const indicatorRoutes: Record<string, string> = { 'Air quality summary': 'pyuCR', 'Heat index summary': 'txTun', 'UV index summary': 'ZEGgm', 'Rain summary': 'QSXzl' };
-      if (indicatorRoutes[n]) return press(() => go(indicatorRoutes[n]));
-      if (/^Plan activity (·|action)|^Add session$/.test(n)) return press(() => go(n === 'Add session' ? ids.log : n === 'Plan activity action' ? 'eps0R' : ids.plan));
-      if (/^Open (Running|newly saved|Cycling) plan/.test(n)) return press(() => go('zFkNe'));
-      if (n.startsWith('Edit the selected plan')) return press(() => go(ids.plan));
-      if (n.startsWith('Log the selected plan')) return press(() => go('Lesqj'));
-      if (/^Open rain|Rain detail|Rain and commute card/.test(n) || /Open rain detail/.test(content)) return press(() => go('A1zm7I'));
-      if (n === 'Upcoming tab') return press(() => go(ids.upcoming));
-      if (n === 'Logged tab') return press(() => go(ids.logged));
-      if (n.includes('Plan type') || n === 'Plan activity action') return press(() => go('eps0R'));
-      if (/One-time plan|One time plan/i.test(n)) return press(() => go(ids.plan));
-      if (/Weekly routine/i.test(n)) return press(() => go('x8QGQZ'));
-      if (n === 'Save routine') return press(() => {
-        const days = ['Mon', 'Tue · selected', 'Wed', 'Thu · selected', 'Fri', 'Sat', 'Sun'];
-        const selected = days.flatMap((day, i) => (checked[`routine-${day}`] ?? day.includes('selected')) ? [(i + 1) % 7] : []);
-        if (!selected.length) { nativeNotice('Repeat weekly', 'Choose at least one day.'); return; }
-        const first = dayTime(fixtureDate, routineStart);
-        const plans = Array.from({ length: 7 }, (_, offset) => first + offset * 86400000)
-          .filter(start => selected.includes(new Date(start).getUTCDay()))
-          .map(start => ({ id: `routine-${Date.now()}-${start}`, activity: activityLabels[selectedActivity] ?? 'Lari' as Activity, start, end: start + duration * 60000, city: area.includes('Bandung') ? 'Bandung' as const : 'Jakarta' as const }));
-        local.update(current => ({ plans: [...(current.plans ?? []), ...plans] }));
-        setSavedPlan(true); go('JpEOA');
-      });
-      if (n === 'Cancel routine setup') return press(back);
-      if (['Mon', 'Tue · selected', 'Wed', 'Thu · selected', 'Fri', 'Sat', 'Sun'].includes(n) && id === 'x8QGQZ') {
-        const selected = checked[`routine-${n}`] ?? n.includes('selected');
-        return { onPress: () => toggle(`routine-${n}`, n.includes('selected')), selected, style: selectStyle(selected) };
-      }
-      if (n === 'Choose activity' || n.startsWith('Activity field ·') || n === 'Activity dropdown') return press(() => { setPickerReturn(id); go('CMm5S'); }, `Activity ${selectedActivity}`);
-      if (/^Select (Running|Cycling|Walking|Commute)$/.test(n)) return press(() => { setSelectedActivity(n.replace('Select ', '')); go(pickerReturn); });
-      if (n === 'Selected activity' || (n === 'Selected value' && /Activity/.test(trail))) return { content: selectedActivity };
-      if (n === 'Duration field' || n === 'Choose duration') return press(() => choose('Duration', ['15 min', '30 min', '45 min', '60 min'], value => setDuration(parseInt(value, 10))));
-      if (n === 'Selected duration' || (n === 'Selected value' && /Duration/.test(trail))) return { content: `${duration} min` };
-      if (n === 'Choose start time') return press(() => choose('Start time', ['06:00', '06:30', '07:00', '07:30', '08:00', '17:00'], setRoutineStart));
-      if (n === 'Selected value' && /Start time/.test(trail)) return { content: routineStart };
-      if (/Planned area( ·| field)|Change area/.test(n) && node.type === 'frame') return press(() => { setAreaReturn(id); go(id === ids.log || id === 'Lesqj' ? 'AjkkL' : 'eLIx7'); });
-      if (n === 'Best Window Card') return press(() => { setSelectedWindow('10:30'); go(ids.plan); });
-      if (n === 'Alt Window 1' || n === 'Alternative window 1' || n.startsWith('11:00–11:30')) return press(() => { setSelectedWindow('11:00'); go('T0XY8'); });
-      if (n === 'Alt Window 2' || n === 'Alternative window 2' || n === 'Window 16:30–17:00') return press(() => setSelectedWindow('16:30'));
-      if (/Save plan ·/.test(n)) return press(savePlan);
-      if (/Prepare gear ·/.test(n) || n === 'CW Link') return press(() => go('Lxxjx'));
-      if (/^Open score factors$|^Selected window score and factor breakdown|^See score button$/.test(n)) return press(() => go('ua08u'));
-      if (n === 'Method Button') return press(() => go('MtzwC'));
-      if (/^Check another time/.test(n)) return press(() => go('xXRNA'));
-      if (n === 'Hours value') return { input: { value: customHour, onChangeText: setCustomHour, keyboardType: 'number-pad', maxLength: 2, accessibilityLabel: 'Hour', textAlign: 'center' } };
-      if (n === 'Minutes value') return { input: { value: customMinute, onChangeText: setCustomMinute, keyboardType: 'number-pad', maxLength: 2, accessibilityLabel: 'Minute', textAlign: 'center' } };
-      if (n === 'Calculated session time') return { content: `${customHour.padStart(2, '0')}:${customMinute.padStart(2, '0')} → ${String((Number(customHour) + Math.floor((Number(customMinute) + duration) / 60)) % 24).padStart(2, '0')}:${String((Number(customMinute) + duration) % 60).padStart(2, '0')}` };
-      if (/^Use this time/.test(n)) return press(() => { const clock = `${customHour.padStart(2, '0')}:${customMinute.padStart(2, '0')}`; if (!Number.isFinite(dayTime(fixtureDate, clock))) { nativeNotice('Check the time', 'Use a valid 24-hour time.'); return; } setSelectedWindow(clock); go('oV8Th'); });
-      if (id === 'oV8Th' && n === 'Start time' && content === '14:15') return { content: selectedWindow };
-      if (id === 'oV8Th' && n === 'End time' && content === '14:45') {
-        const end = dayTime(fixtureDate, selectedWindow) + duration * 60000;
-        return { content: new Date(end + 7 * 3600000).toISOString().slice(11, 16) };
-      }
-      if (savedPlan && n === 'Running time window' && /Running · saved plan/.test(trail)) {
-        const end = dayTime(fixtureDate, selectedWindow) + duration * 60000;
-        return { content: `${selectedWindow} → ${new Date(end + 7 * 3600000).toISOString().slice(11, 16)}` };
-      }
-      if (n === 'Logged · Date filter' || /Choose date|Date selector/.test(n) && node.type === 'frame' && node.height === 44) return press(() => { setCalendarReturn(id); go('g1lxA'); });
-      if (/^Day \d+$/.test(n) && /Calendar/.test(trail)) return press(() => { setLogDate(`2026-09-${String(Number(content)).padStart(2, '0')}`); go(calendarReturn); });
-      if (/^Sep \d+/.test(n) && id === 'g1lxA') return press(() => { setLogDate(`2026-09-${String(Number(n.match(/\d+/)?.[0])).padStart(2, '0')}`); go(calendarReturn); });
-      if (/^Open (Running|Commute) session/.test(n)) return clearedSessions ? { hidden: true } : press(() => go(ids.detail));
-      if (/^Open Activity insights$|Row Comfort pattern|Activity insights (link|card)/i.test(n)) return press(() => go(ids.insights));
-      if (n === 'View sessions' || n === 'View 12 runs' || /Browse.*sessions|Running sessions|Open.*sessions/i.test(n) && node.type === 'frame') return press(() => go('A5bjv2'));
-      if (id === 'A5bjv2' && node.type === 'frame' && /^\w{3}, \d+ Sep ·/.test(n)) return press(() => go('LucZa'));
-      if (n === 'Field Date') return press(() => { setCalendarReturn(id); go('g1lxA'); });
-      if (node.type === 'text' && n === 'Field Value' && /Field (Started|Ended)/.test(trail)) return { input: { value: /Ended/.test(trail) ? logEnd : logStart, onChangeText: /Ended/.test(trail) ? setLogEnd : setLogStart, accessibilityLabel: /Ended/.test(trail) ? 'Actual end' : 'Actual start', keyboardType: 'numbers-and-punctuation', maxLength: 5 } };
-      if (node.type === 'text' && n === 'Field Value' && /Field Date/.test(trail) && logDate !== fixtureDate) return { content: new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }).format(Date.parse(logDate)).replace('Sept', 'Sep') };
-      if (n === 'Save' && ['Iclfq', 'Lesqj', 'pWky7'].includes(id)) return press(saveSession);
-      if (n.startsWith('Add check-in')) return node.type === 'frame' ? press(() => go(ids.checkin)) : undefined;
-      if (/^Feel (Comfortable|Neutral|Uncomfortable)/.test(n)) {
-        const rating = n.match(/^Feel (Comfortable|Neutral|Uncomfortable)/)![1];
-        return { onPress: () => setComfort(rating), selected: rating === comfort, style: { borderColor: rating === comfort ? '#F5F5F7' : '#38383A', backgroundColor: rating === comfort ? '#2C2C2E' : '#1C1C1E' } };
-      }
-      if (n === 'Done' && [ids.checkin, 'N7AAx'].includes(id)) return press(saveCheckin);
-      if (n === 'Skip check-in') return press(() => go(ids.detail));
-      if (n === 'Saved comfort response' || n === 'Saved comfort rating') return node.type === 'text' ? { content: comfort } : undefined;
-      if (n === 'Edit check-in') return press(() => go('N7AAx'));
-      if (n === 'Delete check-in') return press(() => {
-        if (id !== 'G2saI') go('G2saI');
-        else { local.update(current => ({ sessions: current.sessions.map(session => session.id === savedSessionId ? { ...session, checkIn: undefined } : session) })); go('m7j7z'); }
-      });
-      if (n === 'Cancel' || n === 'Cancel Button') return press(back);
-      if (n === 'Cancel plan selection') return press(back);
-      if (n === 'Clear check-ins') return press(() => {
-        local.update(current => ({ sessions: current.sessions.map(session => ({ ...session, checkIn: undefined })) }));
-        go('FM3d3');
-      });
-      if (n === 'Save check-in' || n === 'Save changes' && id === 'N7AAx') return press(saveCheckin);
-
-      if (n.startsWith('Filter ') && node.type === 'frame') {
-        const category = n.slice(7);
-        return { onPress: () => setFilter(category), selected: category === filter, style: { backgroundColor: category === filter ? '#F5F5F7' : '#2C2C2E' } };
-      }
-      if (n === 'Filter Label') return { style: { color: last.replace('Filter ', '') === filter ? '#000000' : '#FFFFFF' } };
-      if (n.startsWith('Facility ') && node.type === 'frame' && !/detail|Head|Foot/.test(n)) {
-        const text = nodeText(node).toLowerCase();
-        const match = filter === 'All' || text.includes(filter === 'Hospital' ? 'hospital' : filter === 'Puskesmas' ? 'community health' : filter.toLowerCase());
-        return { hidden: !match || Boolean(query && !text.includes(query.toLowerCase())), onPress: () => go('ccIJ9') };
-      }
-      if (n === 'Directions Button') return press(() => void Linking.openURL(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(area)}`));
-      if (n.startsWith('Cat ') && node.type === 'frame') {
-        const category = n.slice(4); return { onPress: () => setTopic(category), selected: category === topic, style: { backgroundColor: category === topic ? '#F5F5F7' : '#2C2C2E' } };
-      }
-      if (n === 'Cat Label') return { style: { color: last.replace('Cat ', '') === topic ? '#000000' : '#FFFFFF' } };
-      if (id === ids.discover && (n.startsWith('Article ') && node.type === 'frame' && !n.includes('Text') || n === 'Cover')) return { hidden: topic !== 'All' && !nodeText(node).toLowerCase().includes(topic === 'Sun & UV' ? 'uv' : topic.toLowerCase()), onPress: () => go('ElOZr') };
-      if (/Source Link|Article Source|Source row/.test(n) && node.type === 'frame') return press(() => void Linking.openURL('https://www.epa.gov/pm-pollution/particulate-matter-pm-basics'));
-      if (n === 'Score Link' || /Open activity score/.test(content)) return press(() => go(ids.plan));
-
-      if (n === 'Profile Head' || n === 'Row Edit profile') return press(() => go('vUiT9'));
-      if (n === 'Profile Name') return { content: local.profile?.name ?? name };
-      if (n === 'Profile Email') return { content: local.email ?? email };
-      if (n === 'Row Active location') return press(() => go(ids.location));
-      if (['Row Environment priorities', 'Row Activities & usual time'].includes(n)) return press(() => go('lTfUB'));
-      if (n === 'Row Activities') return press(() => go(ids.activities));
-      if (n === 'Row Commute window' || n === 'Row Usual time outside') return press(() => go(ids.commute));
-      if (n === 'Row Gear up preferences') return press(() => go('Lxxjx'));
-      if (n === 'Row Notifications') return press(() => go('jc2Dv'));
-      if (n === 'Row Home screen widget') return press(() => go('dCbA4'));
-      if (n === 'Row Privacy & security' || n === 'Row Clear local data' || n === 'Row App settings') return press(() => go('B6V0UN'));
-      if (n === 'Row Data sources') return press(() => nativeNotice('Data sources', 'Forecast and air quality: Open-Meteo. Official weather warnings: BMKG. Map: OpenStreetMap / OpenFreeMap. This UI uses the supplied design examples.'));
-      if (n === 'Row About Aeriva') return press(() => nativeNotice('AERIVA', 'Know your environment. Plan your day.\nVersion 1.0.0'));
-      if (/Log out|Logout/.test(n) && node.type === 'frame') return press(() => { local.signOut(); navigation.reset({ index: 0, routes: [{ name: ids.login }] }); });
-      if (id === 'vUiT9' && /^Save/.test(n) && node.type === 'frame') return press(() => { local.update({ name }); back(); });
-      if (n === 'Toggle') {
-        const row = [...ancestors].reverse().find(parent => parent.name?.startsWith('Row '));
-        const key = row?.name ?? combined;
-        const initial = typeof node.fill === 'string' && node.fill.includes('accent');
-        const selected = checked[key] ?? initial;
-        return { onPress: () => toggle(key, initial), selected, label: key.replace('Row ', ''), style: { backgroundColor: selected ? '#F5F5F7' : '#38383A', justifyContent: selected ? 'flex-end' : 'flex-start' } };
-      }
-      if (n.startsWith('Row ') && /Session log|Comfort check-ins|Cached forecast/.test(n) && ['B6V0UN', 'FM3d3', 'LcYdB'].includes(id)) return press(() => {
-        if (n.includes('Comfort')) go('LcYdB');
-        else if (Platform.OS === 'web' ? globalThis.confirm(`Clear ${n.slice(4).toLowerCase()}?`) : false) { if (n.includes('Session')) { local.update({ sessions: [] }); setClearedSessions(true); } }
-        else if (Platform.OS !== 'web') Alert.alert(`Clear ${n.slice(4).toLowerCase()}?`, 'This removes the saved data from this device.', [{ text: 'Cancel', style: 'cancel' }, { text: 'Clear', style: 'destructive', onPress: () => { if (n.includes('Session')) { local.update({ sessions: [] }); setClearedSessions(true); } } }]);
-      });
-      if (n.startsWith('Open device settings')) return press(() => void Linking.openSettings());
-      if (n.startsWith('Item ') && !['Item Text'].includes(n) && node.type === 'frame' && id === 'Lxxjx') {
-        const initial = descendants(node).some(child => child.icon === 'check');
-        return { onPress: () => toggle(n, initial), selected: checked[n] ?? initial };
-      }
-      if (n === 'Check' && id === 'Lxxjx' && last.startsWith('Item ')) {
-        const item = ancestors.at(-1)!;
-        const initial = descendants(item).some(child => child.icon === 'check');
-        const selected = checked[last] ?? initial;
-        return { style: { backgroundColor: selected ? '#F5F5F7' : 'transparent' }, children: selected ? <LucideCheck /> : null };
-      }
-      if (clearedSessions && /^Open (Running|Commute) session/.test(n)) return { hidden: true };
-      if (!savedPlan && n === 'Plan saved banner') return { hidden: true };
-      return undefined;
-    };
-    let extra: React.ReactNode;
-    const extension = id === ids.home ? screens.jJqHn : id === ids.profile ? screens.P4OJQ1 : id === 'ElOZr' ? screens.oybqf : id === 'B6V0UN' ? screens.FM3d3 : undefined;
-    if (extension) {
-      const body = extension.children?.find(child => child.name === 'Body');
-      if (body) extra = <View style={{ width: '100%', gap: body.gap ?? 16, marginTop: id === ids.home ? 32 : 0 }}>{body.children?.filter(child => child.name !== 'Spacer' && !['Article Header', 'Article Image'].includes(child.name ?? '')).map(child => <NativeNode key={child.id} node={child} ancestors={[extension, body]} />)}</View>;
+    if (!nativeFeatures || !local.ready) return;
+    if (!nowProfile && local.email) return;
+    if (currentForecast || lastHome.current?.scope !== snapshotScope) lastHome.current = { scope: snapshotScope, data: currentForecast };
+    const savedForecast = lastHome.current?.data;
+    const now = Date.now();
+    const plans = nowProfile ? Array.from({ length: 7 }, (_, i) => plansForDay(nowProfile, localDay(now + i * dayMs))).flat() : [];
+    void syncDeviceAlerts(nowProfile && alertsAllowed ? alertSchedule(nowProfile, savedForecast, plans, now) : [])
+      .catch(() => setError('Device reminders could not be updated.'));
+    if (!nowProfile || !savedForecast?.periods.length) {
+      void publishForecastWidget(null).catch(() => undefined);
+    } else {
+      const period = savedForecast.periods.find(item => Date.parse(item.start) >= now - 3600000);
+      const activity = nowProfile.widgetActivity ?? nowProfile.preferences?.activity ?? 'Aktivitas luar ruang';
+      const next = suggestedTimes(savedForecast, localDay(now), 30, activity, nowProfile.preferences?.sensitivity ?? [], now)[0];
+      void publishForecastWidget({
+        updatedAt: savedForecast.generatedAt, area: nowProfile.widgetCity ? area.split(', ')[0] : undefined,
+        air: period?.values.air ?? null, rain: period?.values.rainChance ?? null,
+        next: next ? `Next ${localClock(next.start)}` : undefined, activity: activityNames[activity],
+      }).catch(() => undefined);
     }
-    return <View style={{ flex: 1, paddingTop: Platform.OS === 'web' ? 0 : Math.max(58, insets.top), backgroundColor: '#000000', ...(Platform.OS === 'web' ? { borderColor: '#38383A', borderWidth: 1, borderRadius: 24, overflow: 'hidden' } : {}) }}>
-      <PenScreen screenId={id} bind={bind} bottomInset={insets.bottom} extra={extra} />
-      {error && id !== ids.login && id !== 'pWky7' ? <View accessibilityLiveRegion="polite" style={{ position: 'absolute', left: 16, right: 16, bottom: 104, padding: 12, borderRadius: 12, backgroundColor: '#2C2C2E' }}><Text style={[textStyle, { color: '#FF6482' }]}>{error}</Text></View> : null}
-    </View>;
+  }, [alertsAllowed, area, currentForecast, local.email, local.ready, nativeFeatures, nowProfile, snapshotScope]);
+
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    let active = true;
+    void loadDeviceOwner().then(owner => { if (active) setDeviceOwner(owner); }).catch(() => undefined)
+      .finally(() => { if (active) setDeviceOwnerReady(true); });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!session) return;
+    const expiry = setTimeout(() => {
+      setSession(null);
+      setError('Your session has ended. Log in again.');
+      if (navigator.isReady()) {
+        if (!deviceOwner) navigator.resetRoot({ index: 0, routes: [{ name: 'login' }] });
+        else if (navigator.getRootState()?.routes.at(-1)?.name !== 'pivot') {
+          navigator.resetRoot({ index: 0, routes: [{ name: signedInHome }] });
+        }
+      }
+    }, Math.max(0, session.expiresAt - Date.now()));
+    return () => clearTimeout(expiry);
+  }, [session, navigator, deviceOwner]);
+
+  function renderScreen(id: string, navigation: Navigation, insets: Insets, params?: RouteParams) {
+    const go = (target: string) => { setError(''); navigation.navigate(target); };
+    const offlineOwner = deviceOwner?.email === local.email ? deviceOwner : null;
+    const signedIn = Boolean(session || offlineOwner);
+    const back = () => {
+      if (signingIn) return;
+      setError('');
+      navigation.canGoBack() ? navigation.goBack() : go(signedIn ? signedInHome : signedOutHome);
+    };
+    const signOut = () => {
+      if (leavingAccount.current) return;
+      leavingAccount.current = true;
+      void (async () => {
+        try {
+          if (deviceOwner) {
+            await keepRecorderOnSignOut(deviceOwner.owner);
+            await forgetDeviceOwner();
+          }
+          local.signOut();
+          setDeviceOwner(null);
+          setSession(null);
+          setPassword('');
+          setError('');
+          setAccountNotice('');
+          navigation.reset({ index: 0, routes: [{ name: signedOutHome }] });
+        } catch {
+          setError('Could not finish signing out. Stop recording and try again.');
+        } finally { leavingAccount.current = false; }
+      })();
+    };
+
+    const { facilityId, eventId } = params ?? {};
+    const partnerPage = session && { token: session.token, signInAgain: () => go('login'), back, top: insets.top, bottom: insets.bottom };
+    if (id === 'localEvents') return partnerPage && <LocalEvents {...partnerPage} independent
+      select={nextId => navigation.navigate('localEvent', { eventId: nextId, independent: true })} />;
+    if (id === 'localEvent') return partnerPage && eventId ? <LocalEventDetail key={eventId} {...partnerPage} id={eventId} independent
+      target={{
+        saved: Boolean(local.profile?.calendarEvents?.some(event => event.id === eventId)), error: local.error,
+        toggle: event => local.update(profile => {
+          const entries = profile.calendarEvents ?? [];
+          if (entries.some(entry => entry.id === event.id)) return { calendarEvents: entries.filter(entry => entry.id !== event.id) };
+          if (!event.time || Date.parse(event.time.end) <= Date.now()) return {};
+          return { calendarEvents: [...entries,
+            { id: event.id, title: event.title, start: Date.parse(event.time.start), end: Date.parse(event.time.end) }] };
+        }),
+      }}
+      chooseArea={pick => setChoice({ title: 'Pilih distrik outlook', options: Object.keys(referenceAreas), pick })} /> : null;
+    if (id === 'pivotFacilities') return partnerPage && <Page title="Public facilities" subtitle="CourtSlot · Public catalog"
+      back={back} backLabel="Kembali ke Explore">
+      <CourtFacilities {...partnerPage} independent
+        selectFacility={nextId => navigation.navigate('courtFacility', { facilityId: nextId, independent: true })} />
+    </Page>;
+    if (id === 'courtFacility') return partnerPage && facilityId ? <CourtFacilityDetail
+      key={facilityId} id={facilityId} {...partnerPage} independent /> : null;
+
+    const nextPlan = Array.from({ length: 7 }, (_, index) => plansForDay(local.profile, localDay(Date.now() + index * dayMs)))
+      .flat().filter(plan => plan.end > Date.now()).sort((a, b) => a.start - b.start)[0];
+    const choose = (title: string, options: string[], pick: (value: string) => void) => setChoice({ title, options, pick });
+    const locate = async (accept: (place: Place) => void) => {
+      if (locationRequest.current) return;
+      const request = Symbol();
+      locationRequest.current = request;
+      setError('');
+      try {
+        const coordinates = await getDevicePoint();
+        if (locationRequest.current !== request || !navigation.isFocused()) return;
+        if (!coordinates) { setError('Location permission denied. Choose an area manually.'); return; }
+        if (!isPoint(coordinates)) throw new Error('Invalid position');
+        accept({ area: currentLocation, coordinates, searchedPlace: undefined });
+      } catch {
+        if (locationRequest.current === request && navigation.isFocused()) {
+          setError('Location could not be read. Choose an area manually.');
+        }
+      } finally {
+        if (locationRequest.current === request) cancelLocation();
+      }
+    };
+
+    if (id === 'pivotWelcome') return <AccountWelcome
+      signIn={() => go('login')} signUp={() => { setAccountNotice(''); go('register'); }} />;
+    if (id === 'register') {
+      const returnToLogin = () => navigation.reset({ index: 1, routes: [{ name: signedOutHome }, { name: 'login' }] });
+      return <SignupScreen back={back} signIn={returnToLogin} completed={address => {
+        setEmail(address); setPassword(''); setError('');
+        setAccountNotice('Account created. Log in with the password you just created.');
+        returnToLogin();
+      }} />;
+    }
+    if (id === 'pivotSetup') return session && <OnboardingScreen key={session.email} name={session.name}
+      initialArea={area} cancel={navigation.canGoBack() ? back : signOut} finish={({ area: nextArea, priorities, favorites, reminders }) => {
+        setArea(nextArea);
+        const favorite = favorites[0];
+        const activity = favorite === 'Cycling' || favorite === 'Indoor cycling' ? 'Bersepeda'
+          : favorite?.includes('running') ? 'Lari'
+          : favorite === 'Brisk walking' || favorite === 'Hiking' ? 'Jalan kaki' : 'Aktivitas luar ruang';
+        local.update({ preferences: { ...defaults, area: nextArea, city: areaCity(nextArea), activity, activities: favorites,
+          sensitivity: priorities.filter(key => key !== 'rain'), forecastPriorities: priorities, activityReminders: reminders } });
+        navigation.reset({ index: 0, routes: [{ name: signedInHome }] });
+      }} />;
+    if (id === 'pivotArea') return <ForecastAreaScreen current={area} back={back} select={nextArea => {
+      setArea(nextArea);
+      local.update(current => ({ preferences: { ...(current.preferences ?? defaults), area: nextArea, city: areaCity(nextArea), coordinates: undefined, searchedPlace: undefined } }));
+      back();
+    }} />;
+    if (id === 'pivot') return (session || offlineOwner) && <PivotApp key={offlineOwner?.owner ?? session!.email}
+      name={session?.name ?? offlineOwner!.name} identity={offlineOwner} remote={Boolean(session)}
+      area={area} coordinates={homePlace.coordinates} privatePosition={Boolean(homePlace.coordinates && !homePlace.searchedPlace)} token={session?.token}
+      profile={local.profile} forecast={forecast} nextPlan={nextPlan}
+      savePlan={(plan, replacing) => local.update(current => ({ plans: replacing
+        ? (current.plans ?? []).map(item => item.id === replacing ? plan : item)
+        : [...(current.plans ?? []), plan] }))}
+      removePlan={key => local.update(current => ({ plans: (current.plans ?? []).filter(item => item.id !== key) }))}
+      planError={local.error}
+      openCalendarEvent={nextId => session ? navigation.navigate('localEvent', { eventId: nextId, independent: true }) : go('login')}
+      openFacility={nextId => session ? navigation.navigate('courtFacility', { facilityId: nextId, independent: true }) : go('login')}
+      removeCalendarEvent={nextId => local.update(current => ({
+        calendarEvents: (current.calendarEvents ?? []).filter(event => event.id !== nextId),
+      }))}
+      signOut={signOut} signInAgain={() => go('login')} notice={error} chooseArea={place => {
+        cancelLocation();
+        const selected = { ...place, searchedPlace: true };
+        setHomePlace(selected);
+        local.update(current => ({ preferences: { ...(current.preferences ?? defaults), ...selected, city: areaCity(place.area) } }));
+      }}
+      locate={() => void locate(place => {
+        setHomePlace(place);
+        local.update(current => ({ preferences: { ...(current.preferences ?? defaults), ...place } }));
+      })}
+      openExternal={screen => {
+        if ((screen === 'events' || screen === 'facilities' || screen === 'profile') && !session && offlineOwner) go('login');
+        else if (screen === 'events') navigation.navigate('localEvents', { independent: true });
+        else if (screen === 'facilities') navigation.navigate('pivotFacilities');
+        else if (screen === 'profile') { setName(session?.name ?? ''); go('pivotAccount'); }
+        else go('pivotNotifications');
+      }} />;
+
+    const signIn = async () => {
+      if (signingIn) return;
+      const issue = validateSignIn(email, password);
+      if (issue) { setError(issue.message); return; }
+      const account = email.trim().toLowerCase();
+      setSigningIn(true);
+      setError('');
+      setAccountNotice('');
+      try {
+        const user = await authenticate(account, password);
+        if (Platform.OS !== 'web') {
+          if (deviceOwner) await keepRecorderOnSignOut(deviceOwner.owner);
+          setDeviceOwner(await bindDeviceOwner(user));
+        }
+        local.signIn(user.email, user.name);
+        const saved = local.preferencesFor(user.email);
+        const coordinates = isPoint(saved?.coordinates) ? saved.coordinates : undefined;
+        setHomePlace(coordinates ? { area: saved?.area || currentLocation, coordinates, searchedPlace: saved?.searchedPlace === true }
+          : saved?.area && Object.hasOwn(referenceAreas, saved.area) ? { area: saved.area } : defaultPlace);
+        setSession(user);
+        setEmail(user.email);
+        setName(user.name);
+        setPassword('');
+        navigation.reset({ index: 0, routes: [{ name: local.hasPreferences(user.email) ? signedInHome : 'pivotSetup' }] });
+      } catch (failure) {
+        setError(failure instanceof ApiError ? failure.message : 'Could not log in. Try again.');
+      } finally {
+        setSigningIn(false);
+      }
+    };
+
+    const sendResetLink = async () => {
+      const address = email.trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) { setError('Enter a valid email address.'); return; }
+      if (accountBusy) return;
+      setAccountBusy(true);
+      setError('');
+      try {
+        await requestPasswordReset(address);
+        setResetRequested(true);
+      } catch (failure) {
+        setError(failure instanceof ApiError && [404, 503].includes(failure.status)
+          ? 'Password recovery is unavailable right now.'
+          : failure instanceof ApiError ? failure.message : 'Could not request a reset link.');
+      } finally {
+        setAccountBusy(false);
+      }
+    };
+
+    if (id === 'login') return <AccountScreen title="Log in to AERIVA" back={signingIn ? undefined : () => {
+      setPassword('');
+      back();
+    }} close>
+      <AccountField label="Email address" placeholder="Email" value={email} onChangeText={setEmail} editable={!signingIn}
+        autoCapitalize="none" autoCorrect={false} autoComplete="email" keyboardType="email-address" />
+      <AccountField label="Password" placeholder="Password" value={password} onChangeText={setPassword} editable={!signingIn}
+        autoCapitalize="none" autoComplete="current-password" maxLength={128} password onSubmitEditing={() => void signIn()} />
+      {!!error && <AccountMessage error>{error}</AccountMessage>}
+      {!!accountNotice && !error && <AccountMessage>{accountNotice}</AccountMessage>}
+      <AccountButton label={signingIn ? 'Logging in…' : 'Log in'} onPress={() => void signIn()} disabled={signingIn} />
+      <AccountButton label="Forgot password" variant="link" disabled={signingIn} onPress={() => {
+        setPassword(''); setResetRequested(false); go('reset');
+      }} />
+      <AccountButton label="Create an account" variant="outline" disabled={signingIn} onPress={() => {
+        setPassword(''); setAccountNotice(''); go('register');
+      }} />
+    </AccountScreen>;
+
+    if (id === 'pivotReset') return <ResetPasswordScreen close={back}
+      login={() => { setResetRequested(false); navigation.popTo('login'); }}
+      requestLink={() => { setResetRequested(false); back(); }} />;
+
+    if (id === 'reset') return resetRequested
+      ? <AccountScreen title="Check your email" subtitle="If there’s a matching account and recovery is available, you’ll receive a reset link."
+        back={() => setResetRequested(false)}>
+        <AccountButton label="Open reset link" onPress={() => go('pivotReset')} />
+        <AccountButton label="Back to log in" variant="link" onPress={back} />
+      </AccountScreen>
+      : <AccountScreen title="Forgot your password?" subtitle="Enter your email address to request a password reset link." back={accountBusy ? undefined : back}>
+        <AccountField label="Email address" placeholder="Email" value={email} onChangeText={setEmail} editable={!accountBusy}
+          autoCapitalize="none" autoCorrect={false} autoComplete="email" keyboardType="email-address" />
+        {!!error && <AccountMessage error>{error}</AccountMessage>}
+        <AccountButton label={accountBusy ? 'Sending…' : 'Send reset link'} disabled={accountBusy} onPress={() => void sendResetLink()} />
+        <AccountButton label="I already have a reset link" variant="link" disabled={accountBusy} onPress={() => go('pivotReset')} />
+      </AccountScreen>;
+
+    const saveAccountName = async () => {
+      if (accountBusy || !session) return;
+      const value = name.trim();
+      if (!value || value.length > 100) { setError('Enter a name with 1–100 characters.'); return; }
+      setAccountBusy(true);
+      setError('');
+      try {
+        const saved = await updateAccountName(session.token, value);
+        local.update({ name: saved });
+        setSession(current => current?.token === session.token ? { ...current, name: saved } : current);
+        if (navigation.isFocused()) back();
+      } catch (failure) {
+        setError(failure instanceof ApiError ? failure.message : 'Could not save your name.');
+      } finally {
+        setAccountBusy(false);
+      }
+    };
+
+    const exportProfile = async () => {
+      if (!local.profile) return;
+      const message = JSON.stringify(local.profile, null, 2);
+      try {
+        if (Platform.OS === 'web') {
+          const url = URL.createObjectURL(new Blob([message], { type: 'application/json' }));
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = 'aeriva-local-data.json';
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        } else await Share.share({ title: 'AERIVA local data', message });
+      } catch {
+        setError('Local data could not be exported.');
+      }
+    };
+
+    if (id === 'pivotAccount') return session && <PrivacyAccountScreen email={session.email} name={name} onNameChange={setName}
+      busy={accountBusy} error={error} back={back} onSaveName={() => void saveAccountName()}
+      onChangePassword={() => { setError(''); go('pivotChangePassword'); }}
+      onOnboarding={() => go('pivotSetup')}
+      onExport={() => void exportProfile()}
+      onPermissions={() => void Linking.openSettings().catch(() => setError('Open permissions in device settings.'))}
+      onDelete={() => setDeletion({ password: '', error: '' })} />;
+
+    if (id === 'pivotChangePassword') return session && <ChangePasswordScreen token={session.token} back={back} onUpdated={() => {
+      setSession(null);
+      setAccountNotice('Password updated. Log in with your new password.');
+      navigation.reset({ index: 1, routes: [{ name: signedOutHome }, { name: 'login' }] });
+    }} />;
+
+    if (id === 'pivotNotifications') return <AccountScreen title="Notifications & reminders"
+      subtitle="Reminders use your saved plans and the last forecast available on this device." back={back}>
+      {!nativeFeatures ? <AccountMessage>Device notifications are unavailable in this build.</AccountMessage> : <>
+        {!alertsAllowed && <AccountButton label="Enable notifications" onPress={() => void deviceAlertPermission(true)
+          .then(setAlertsAllowed).catch(() => setError('Notification permission could not be checked.'))} />}
+        {alertNames.map(label => <View key={label} style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <Label>{label}</Label><Switch accessibilityLabel={label} value={Boolean(local.profile?.notifications.includes(label))}
+            onValueChange={() => local.update(current => ({ notifications: toggleItem(current.notifications, label) }))} />
+        </View>)}
+        <AccountButton label={`Daily brief time · ${local.profile?.briefAt ?? '07:00'} WIB`} variant="outline"
+          onPress={() => choose('Daily brief time · WIB', commuteOptions(local.profile?.briefAt ?? '07:00').filter(Boolean),
+            time => local.update({ briefAt: time }))} />
+        {(['quietStart', 'quietEnd'] as const).map((key, index) => <AccountButton key={key}
+          label={`${index ? 'Quiet hours end' : 'Quiet hours start'} · ${local.profile?.[key] ?? (index ? '06:00' : '22:00')} WIB`}
+          variant="outline" onPress={() => choose('Quiet hours · WIB', commuteOptions(local.profile?.[key] ?? '').filter(Boolean),
+            time => local.update({ [key]: time }))} />)}
+      </>}
+      {!!error && <Text accessibilityRole="alert" style={{ color: colors.danger }}>{error}</Text>}
+    </AccountScreen>;
+
+    return null;
   }
-  const preview = Platform.OS === 'web' && typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('screen') : null;
-  if (fontError) return <SafeAreaProvider><View style={{ flex: 1, backgroundColor: '#000', justifyContent: 'center', padding: 24 }}><Text style={{ color: '#FFF' }}>Font could not be loaded. Restart the app.</Text></View></SafeAreaProvider>;
-  if (!loaded || !local.ready || !viewReady) return <SafeAreaProvider><StatusBar style="light" /><View style={{ flex: 1, backgroundColor: '#000', alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color="#F5F5F7" /></View></SafeAreaProvider>;
-  const initial = preview && screens[preview] ? preview : local.email && local.profile?.preferences ? ids.home : ids.login;
-  return <SafeAreaProvider><StatusBar style="light" />
-    <View style={{ flex: 1, width: '100%', maxWidth: Platform.OS === 'web' ? 390 : undefined, alignSelf: 'center', backgroundColor: '#000000' }}>
-      <NavigationContainer theme={DarkTheme}>
-        <Stack.Navigator initialRouteName={initial} screenOptions={{ headerShown: false, contentStyle: { backgroundColor: '#000000' }, animation: 'fade', animationDuration: 200 }}>
-          {Object.keys(screens).map(id => <Stack.Screen key={id} name={id} options={{ title: screens[id].name }}>
+
+  if (fontError) return <SafeAreaProvider><View style={{ flex: 1, backgroundColor: colors.canvas, justifyContent: 'center', padding: 24 }}>
+    <Text style={{ color: colors.ink }}>Font could not be loaded. Restart the app.</Text>
+  </View></SafeAreaProvider>;
+  const appReady = Boolean(loaded && local.ready && deviceOwnerReady);
+  const offlineStart = Boolean(appReady && deviceOwner && deviceOwner.email === local.email && local.hasPreferences(deviceOwner.email));
+  const initial = offlineStart ? signedInHome : signedOutHome;
+  const dismissDeletion = () => { if (!accountBusy) setDeletion(undefined); };
+  const confirmDeletion = async () => {
+    if (!deletion?.password || !session || accountBusy) return;
+    setAccountBusy(true);
+    setDeletion({ ...deletion, error: '' });
+    try {
+      await deleteAccount(session.token, deletion.password);
+      if (deviceOwner) {
+        await keepRecorderOnSignOut(deviceOwner.owner).catch(() => undefined);
+        await forgetDeviceOwner().catch(() => undefined);
+        setDeviceOwner(null);
+      }
+      local.detach();
+      setSession(null);
+      setDeletion(undefined);
+      setPassword(''); setError('');
+      if (navigator.isReady()) navigator.resetRoot({ index: 0, routes: [{ name: signedOutHome }] });
+    } catch (failure) {
+      setDeletion({ password: '', error: failure instanceof ApiError ? failure.message : 'Could not delete your account.' });
+    } finally {
+      setAccountBusy(false);
+    }
+  };
+
+  return <SafeAreaProvider><StatusBar style="dark" />
+    <View style={{ flex: 1, width: '100%', maxWidth: Platform.OS === 'web' ? 430 : undefined, alignSelf: 'center', backgroundColor: colors.canvas }}>
+      {appReady ? <>
+      <NavigationContainer theme={DefaultTheme} ref={navigator} onReady={() => {
+        if (offlineStart && deviceOwner) {
+          const saved = local.preferencesFor(deviceOwner.email);
+          const coordinates = isPoint(saved?.coordinates) ? saved.coordinates : undefined;
+          setHomePlace(coordinates ? { area: saved?.area || currentLocation, coordinates, searchedPlace: saved?.searchedPlace === true }
+            : saved?.area && Object.hasOwn(referenceAreas, saved.area) ? { area: saved.area } : defaultPlace);
+        }
+      }} onStateChange={cancelLocation}>
+        <Stack.Navigator initialRouteName={initial} screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.canvas }, animation: 'fade', animationDuration: 200 }}>
+          {appRoutes.map(id => <Stack.Screen key={id} name={id} options={{ title: 'AERIVA', contentStyle: { backgroundColor: colors.canvas } }}>
             {({ navigation }) => <DesignRoute id={id} navigation={navigation} render={renderScreen} />}
           </Stack.Screen>)}
+          {Object.entries({ courtFacility: 'Detail fasilitas publik', localEvents: 'Acara LocalLoop', localEvent: 'Detail acara',
+            pivotFacilities: 'Fasilitas CourtSlot' }).map(([id, title]) =>
+            <Stack.Screen key={id} name={id} options={{ title, contentStyle: { backgroundColor: colors.canvas } }}>
+              {({ navigation, route }) => <PartnerLight.Provider value={true}>
+                <DesignRoute id={id} navigation={navigation}
+                  render={(routeId, nav, insets) => renderScreen(routeId, nav, insets, route.params)} />
+              </PartnerLight.Provider>}
+            </Stack.Screen>)}
         </Stack.Navigator>
       </NavigationContainer>
+      <Modal visible={Boolean(deletion)} transparent onRequestClose={dismissDeletion} animationType="none">
+        {deletion && <View style={{ flex: 1, width: '100%', maxWidth: Platform.OS === 'web' ? 430 : undefined, alignSelf: 'center' }}>
+          <PanelLayer label="Delete online account" centered onDismiss={dismissDeletion}
+            header={<Text accessibilityRole="header" style={{ ...modalTextStyle, color: '#F5F5F7', fontSize: 20, fontFamily: 'Inter_700Bold' }}>Delete online account?</Text>}
+            footer={<CourtButton label="Cancel" onPress={dismissDeletion} disabled={accountBusy} />}>
+            <Text style={modalTextStyle}>This permanently deletes your online account. Local records stay on this device but will no longer be linked to a login.</Text>
+            <TextInput accessibilityLabel="Current password" placeholder="Current password" placeholderTextColor="#A1A1A6"
+              secureTextEntry autoCapitalize="none" autoCorrect={false} value={deletion.password} editable={!accountBusy}
+              onChangeText={value => setDeletion({ password: value, error: '' })}
+              style={{ ...modalTextStyle, fontSize: 16, color: '#F5F5F7', minHeight: 48, paddingHorizontal: 12, backgroundColor: '#1C1C1E', borderRadius: 12 }} />
+            {deletion.error ? <Text role="alert" style={{ ...modalTextStyle, color: '#FF8299' }}>{deletion.error}</Text> : null}
+            <CourtButton label={accountBusy ? 'Deleting…' : 'Permanently delete account'} onPress={() => void confirmDeletion()} disabled={accountBusy || !deletion.password} />
+          </PanelLayer>
+        </View>}
+      </Modal>
+      <Modal visible={Boolean(choice)} transparent onRequestClose={dismissChoice} animationType="none">
+        {choice && <View style={{ flex: 1, width: '100%', maxWidth: Platform.OS === 'web' ? 430 : undefined, alignSelf: 'center' }}>
+          <PanelLayer label={choice.title} centered={'message' in choice} onDismiss={dismissChoice}
+            header={<Text accessibilityRole="header" style={{ ...modalTextStyle, color: '#F5F5F7', fontSize: 20, fontFamily: 'Inter_600SemiBold' }}>{choice.title}</Text>}
+            footer={<CourtButton label={'message' in choice ? 'Close' : 'Cancel'} onPress={dismissChoice} />}>
+            {'message' in choice ? <Text style={modalTextStyle}>{choice.message}</Text>
+              : choice.options.map(option => <CourtButton key={option} label={option} onPress={() => {
+                dismissChoice(); choice.pick(option);
+              }} />)}
+          </PanelLayer>
+        </View>}
+      </Modal>
+      </> : null}
+      {!splashDone && <AnimatedSplash ready={appReady} fontLoaded={Boolean(loaded)} onFinish={() => setSplashDone(true)} />}
     </View>
   </SafeAreaProvider>;
-}
-
-function LucideCheck() {
-  return <Text style={{ color: '#000000', fontSize: 12, lineHeight: 14, fontFamily: 'SFProText700' }}>✓</Text>;
 }

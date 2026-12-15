@@ -1,6 +1,7 @@
 """Import the AERIVA phone frames and their assets without interpreting the Mobbin board.
 
-Usage: python scripts/import-pen.py path/to/AERIVA_2.zip
+Usage: python scripts/import-pen.py path/to/AERIVA.pen
+       python scripts/import-pen.py path/to/AERIVA_2.zip
 The native renderer consumes these resolved design nodes, preserving the source IDs.
 """
 import copy
@@ -11,8 +12,15 @@ import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-archive = zipfile.ZipFile(sys.argv[1])
-document = json.loads(archive.read('AERIVA.pen'))
+source = Path(sys.argv[1])
+if source.suffix.lower() == '.pen':
+    design = source.read_bytes()
+    read_asset = lambda name: (source.parent / name).read_bytes()
+else:
+    archive = zipfile.ZipFile(source)
+    design = archive.read('AERIVA.pen')
+    read_asset = archive.read
+document = json.loads(design)
 index = {}
 
 
@@ -87,8 +95,8 @@ for screen in screens.values():
 asset_root = ROOT / 'assets' / 'pen'
 asset_root.mkdir(parents=True, exist_ok=True)
 for asset in sorted(assets):
-    (asset_root / Path(asset).name).write_bytes(archive.read(asset))
-(asset_root / 'SF-Pro.ttf').write_bytes(archive.read('fonts/SF-Pro.ttf'))
+    (asset_root / Path(asset).name).write_bytes(read_asset(asset))
+(asset_root / 'SF-Pro.ttf').write_bytes(read_asset('fonts/SF-Pro.ttf'))
 output = ROOT / 'src' / 'design'
 output.mkdir(parents=True, exist_ok=True)
 (output / 'screens.json').write_text(json.dumps(screens, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
@@ -96,7 +104,7 @@ output.mkdir(parents=True, exist_ok=True)
 (output / 'assets.ts').write_text('/* Generated from the image fills in AERIVA.pen. */\nexport const penAssets: Record<string, number> = {\n' + '\n'.join(
     f"  {json.dumps(asset)}: require('../../assets/pen/{Path(asset).name}')," for asset in sorted(assets)) + '\n};\n', encoding='utf-8')
 (output / 'source.json').write_text(json.dumps({
-    'file': 'AERIVA.pen', 'sha256': hashlib.sha256(archive.read('AERIVA.pen')).hexdigest(),
+    'file': 'AERIVA.pen', 'sha256': hashlib.sha256(design).hexdigest(),
     'screens': len(screens), 'images': len(assets),
     'scope': 'Flow 01 through Flow 08; Apple Fitness reference board excluded',
 }, indent=2), encoding='utf-8')

@@ -146,3 +146,31 @@ curl -fsS https://apayapapaya.stei.site/api/v1/health
 ```
 
 Jika health di port `8082` berhasil tetapi port `80` mengembalikan `404`, periksa route CasaOS. Setelah reboot STB, cek kembali health publik, Swagger UI, dan OpenAPI.
+
+## Smoke test integrasi (Fase 2.0)
+
+Jalankan dari root repo di laptop, **bukan STB**. Pakai URL asal HTTPS yang sudah
+dikonfirmasi partner (tanpa `/api` atau path lain) dan key yang diterbitkan untuk
+AERIVA, bukan key AERIVA yang kita berikan ke mereka.
+
+```sh
+umask 077
+cp -n integration/.env.example integration/.env
+# Isi integration/.env dengan editor lokal, lalu:
+set -a
+. integration/.env
+set +a
+python -m integration.smoke
+```
+
+Runner memakai dependensi Python repo. Laporan JSON hanya memuat status,
+HTTP error, dan ringkasan struktur, bukan header, key, atau isi record.
+`ready: true` berarti list dan detail kedua partner (termasuk ketersediaan
+CourtSlot) berhasil dicek. `no_sample` berarti akses katalog berhasil tetapi
+belum ada record untuk memeriksa detail; minta sample publik ke partner.
+Assessment AERIVA ikut diuji jika URL dan key-nya dikonfigurasi. Smoke test
+ini tidak membuat akun, reservasi, atau pendaftaran acara.
+
+Service HTTP untuk Expo tersedia di [integrasi Fase 2.1](integration_service/README.txt).
+Service berjalan di luar STB, memvalidasi JWT pengguna melalui core AERIVA,
+dan tidak membutuhkan API key AERIVA tersendiri.

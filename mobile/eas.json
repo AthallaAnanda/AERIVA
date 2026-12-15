@@ -1,0 +1,33 @@
+{
+  "cli": {
+    "version": ">= 16.0.0",
+    "appVersionSource": "local"
+  },
+  "build": {
+    "development": {
+      "developmentClient": true,
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_AERIVA_BASE_URL": "https://apayapapaya.stei.site",
+        "EXPO_PUBLIC_INTEGRATION_URL": "https://apayapapaya.stei.site",
+        "EXPO_PUBLIC_USE_MOCKS": "0",
+        "EXPO_PUBLIC_COMMUNITY_PREVIEW": "0"
+      }
+    },
+    "submission": {
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_AERIVA_BASE_URL": "https://apayapapaya.stei.site",
+        "EXPO_PUBLIC_INTEGRATION_URL": "https://apayapapaya.stei.site",
+        "EXPO_PUBLIC_USE_MOCKS": "0",
+        "EXPO_PUBLIC_COMMUNITY_PREVIEW": "0"
+      }
+    }
+  }
+}

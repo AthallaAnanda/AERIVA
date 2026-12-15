@@ -1,8 +1,10 @@
 """HTTP, identity and SQLite adapters. No business policy lives here."""
+import hashlib
 import hmac
 import json
 import os
 import re
+import secrets
 import sqlite3
 from collections import defaultdict, deque
 from contextlib import contextmanager
@@ -28,6 +30,15 @@ hash_slots = BoundedSemaphore(2)
 header = APIKeyHeader(name="X-API-Key", auto_error=False)
 bearer = HTTPBearer(auto_error=False)
 iso_date_time = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})")
+CORE_ISSUER = "AERIVA Core API"
+
+
+def recording_owner(account_id, generation):
+    # Preserve the P2 SQLite owner namespace without returning a JWT generation after it is revoked.
+    if generation is None:
+        return secrets.token_hex(32)
+    encoded = json.dumps([CORE_ISSUER, account_id, generation], separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def require_iso(value):
@@ -96,17 +107,32 @@ class Database:
                     password_hash TEXT NOT NULL, role TEXT NOT NULL, scope TEXT
                 );
             """ + schema)
+            db.execute("BEGIN IMMEDIATE")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(account)")}
+            if "session_key" not in columns:
+                db.execute("ALTER TABLE account ADD COLUMN session_key TEXT")
+            if "recording_id" not in columns:
+                db.execute("ALTER TABLE account ADD COLUMN recording_id TEXT")
+            pending = db.execute("SELECT id,session_key FROM account WHERE recording_id IS NULL").fetchall()
+            db.executemany("UPDATE account SET recording_id=? WHERE id=?",
+                           [(recording_owner(row["id"], row["session_key"]), row["id"]) for row in pending])
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS account_recording_id ON account(recording_id)")
 
-    def create_account(self, data, role="user", scope=None):
+    def create_account(self, data, role="user", scope=None, verify_registration=None):
         with hash_slots:
             digest = passwords.hash(data.password)
         email = data.email.lower()
+        generation = secrets.token_hex(16)
         with self.transaction(write=True) as db:
+            if verify_registration is not None:
+                verify_registration(db, email)
             try:
                 cursor = db.execute(
-                    "INSERT INTO account(name,email,password_hash,role,scope) VALUES (?,?,?,?,?)",
-                    (data.name, email, digest, role, scope),
+                    "INSERT INTO account(name,email,password_hash,role,scope,session_key) VALUES (?,?,?,?,?,?)",
+                    (data.name, email, digest, role, scope, generation),
                 )
+                db.execute("UPDATE account SET recording_id=? WHERE id=?",
+                           (recording_owner(cursor.lastrowid, generation), cursor.lastrowid))
             except sqlite3.IntegrityError as exc:
                 raise Error(409, "ACCOUNT_EXISTS", "Email sudah terdaftar.") from exc
             return {"id": cursor.lastrowid, "name": data.name, "email": email}
@@ -180,8 +206,8 @@ def platform(title, db):
             claims = jwt.decode(credentials.credentials, secret, algorithms=["HS256"],
                                 issuer=title, options={"require": ["exp", "sub", "iss"]})
             with db.transaction() as conn:
-                account = conn.execute("SELECT id,role,scope FROM account WHERE id=?", (claims["sub"],)).fetchone()
-            if not account:
+                account = conn.execute("SELECT id,role,scope,session_key FROM account WHERE id=?", (claims["sub"],)).fetchone()
+            if not account or account["session_key"] != claims.get("session_key"):
                 raise jwt.InvalidTokenError()
             return dict(account)
         except jwt.InvalidTokenError as exc:
@@ -189,12 +215,13 @@ def platform(title, db):
 
     def login(data: Login):
         with db.transaction() as conn:
-            row = conn.execute("SELECT id,password_hash FROM account WHERE email=?", (data.email.lower(),)).fetchone()
+            row = conn.execute("SELECT id,password_hash,session_key FROM account WHERE email=?", (data.email.lower(),)).fetchone()
         with hash_slots:
             valid = passwords.verify(data.password, row["password_hash"] if row else dummy)
         if not valid or not row:
             raise Error(401, "INVALID_CREDENTIALS", "Email atau kata sandi salah.")
-        token = jwt.encode({"sub": str(row["id"]), "iss": title, "exp": datetime.now(UTC) + timedelta(hours=1)},
+        token = jwt.encode({"sub": str(row["id"]), "iss": title, "session_key": row["session_key"],
+                            "exp": datetime.now(UTC) + timedelta(hours=1)},
                            secret, algorithm="HS256")
         return {"access_token": token, "token_type": "bearer", "expires_in": 3600}
 
