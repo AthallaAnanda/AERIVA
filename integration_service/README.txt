@@ -32,9 +32,10 @@ port Uvicorn langsung ke internet. Jalankan Uvicorn dan konektor sebagai
 layanan yang otomatis hidup kembali; cek juga apakah mesin tetap bangun,
 layanan pulih setelah restart, dan hostname dapat diakses dari data seluler.
 Gunakan integration/.env yang hanya dapat dibaca operator (mode 0600). Untuk
-cek dari luar jaringan, /api/health harus 200 dan /api/events serta
-/api/facilities tanpa token harus 401. Simpan origin terakhir yang sudah diuji
-sebelum menggantinya di konfigurasi APK.
+cek dari luar jaringan pada origin publik (https://apayapapaya.stei.site),
+/api/v1/health harus 200 sedangkan /api/events dan /api/facilities tanpa token
+harus 401 (pada instance Uvicorn lokal langsung, /api/health mengembalikan 200).
+Simpan origin terakhir yang sudah diuji sebelum menggantinya di konfigurasi APK.
 
 Alur autentikasi: aplikasi login ke POST /api/v1/auth/login di core AERIVA.
 Semua endpoint data di bawah menerima Authorization: Bearer <JWT pengguna>.
@@ -68,8 +69,8 @@ Tampilkan secara jelas bahwa ketersediaan CourtSlot bukan konfirmasi reservasi.
 Budget gabungan 10 detik per request, termasuk verifikasi sesi, dengan maksimal
 satu retry untuk gangguan sementara dan tanpa mengikuti redirect.
 
-Alur Expo pivot: Explore → Races & events → detail LocalLoop → outlook. Jika
-koordinat tidak ada, pengguna memilih distrik. Explore → Public facilities →
+Alur Expo pivot: Explore → Events → detail LocalLoop → outlook. Jika
+koordinat tidak ada, pengguna memilih distrik. Explore → Facilities →
 CourtSlot memilih fasilitas dan waktu lalu meminta assessment Core. Tampilkan
 timestamp lama sebagai status belum terkonfirmasi; assessment bukan reservasi.
 Gabungan Rencana kunjungan dengan /api/visit-preview hanya alur legacy.

@@ -2,6 +2,7 @@
   "expo": {
     "name": "Aeriva",
     "slug": "aeriva",
+    "owner": "forksclallams-team",
     "version": "1.0.0",
     "icon": "./assets/app-icon.png",
     "orientation": "portrait",
@@ -88,7 +89,7 @@
     },
     "extra": {
       "eas": {
-        "projectId": "95ece766-b3cc-4fec-9561-876b2ec16e15"
+        "projectId": "20104dda-9bbe-4e39-a5ac-c6a8b362bde5"
       }
     }
   }

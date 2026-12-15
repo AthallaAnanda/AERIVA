@@ -111,6 +111,6 @@ node --test ../mobile-rules/activity-planning.test.mjs
 AERIVA_UI_PIVOT=1 npm run test:ui
 ```
 
-Tes browser memakai Playwright dan respons HTTP uji. Gunakan `$env:AERIVA_UI_PIVOT = "1"` di PowerShell sebelum `npm run test:ui`. Sebagian skenario historis masih memakai nama navigasi lama. Untuk instalasi, izin, GPS, notifikasi dan widget, lakukan pengujian tersendiri pada build Android.
+Tes browser memakai Playwright dan respons HTTP uji. Gunakan `$env:AERIVA_UI_PIVOT = "1"` di PowerShell sebelum `npm run test:ui`. Untuk instalasi, izin, GPS, notifikasi dan widget, lakukan pengujian tersendiri pada build Android.
 
 Pratinjau web dan `npx expo export --platform android --output-dir dist` tidak menggantikan uji APK. Gunakan build khusus untuk memverifikasi pengiriman notifikasi, izin Android, dan widget Small/Medium.

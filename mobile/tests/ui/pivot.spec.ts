@@ -18,6 +18,7 @@ async function signIn(page: Page, savedPreferences = true) {
   await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { id: 123, email, name: 'Pivot Tester' } }));
   await page.route('**/api/v1/environment/planning-data?*', route => route.fulfill({ status: 503, json: {} }));
   await page.route('**/api/events', route => route.fulfill({ json: { status: 'available', data: { items: [] } } }));
+  await page.route('**/api/facilities?*', route => route.fulfill({ json: { status: 'available', data: { items: [] } } }));
   await page.goto('/');
   await page.getByRole('button', { name: 'Log in', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Log in to AERIVA' })).toBeVisible();
@@ -47,9 +48,9 @@ for (const width of [320, 390, 430]) {
     await expect(page.getByRole('radio', { name: 'Cycling', exact: true })).toBeChecked();
     await page.getByRole('button', { name: 'Go back' }).click();
     await page.getByRole('tab', { name: 'Explore' }).click();
-    await page.getByRole('button', { name: 'Races & events' }).click();
-    await expect(page.getByRole('heading', { name: 'Races & events' })).toBeVisible();
-    await expect(page.getByRole('textbox', { name: 'Search events' })).toBeVisible();
+    await page.getByRole('tab', { name: 'Events', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Events & facilities' })).toBeVisible();
+    await expect(page.getByRole('textbox', { name: 'Search routes, events, and facilities' })).toBeVisible();
     await capture(page, `localloop-empty-${width}`);
   });
 }
@@ -205,27 +206,24 @@ test('password reset uses only a real-format link for this Core and shows expire
 test('filters published events and keeps saved LocalLoop targets separate from activity plans', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-10T00:00:00Z'));
   await signIn(page);
-  const race = { id: 7, title: 'Bandung Race', status: 'published', category: 'Running', event_format: 'in_person',
+  const race = { id: 7, title: 'Bandung Race', status: 'published', category: 'Sports', event_format: 'in_person',
     starts_at: '2026-12-11T01:00:00Z', ends_at: '2026-12-11T02:00:00Z', location: 'Bandung' };
-  const clinic = { ...race, id: 8, title: 'Bike Clinic', category: 'Cycling' };
-  await page.route('**/api/events', route => route.fulfill({ json: { status: 'available', data: { items: [race, clinic] } } }));
+  const concert = { ...race, id: 8, title: 'Jazz Night', category: 'Music' };
+  await page.route('**/api/events', route => route.fulfill({ json: { status: 'available', data: { items: [race, concert] } } }));
   await page.route('**/api/events/7', route => route.fulfill({ json: { status: 'available', data: race } }));
   await page.getByRole('tab', { name: 'Explore' }).click();
-  await page.getByRole('button', { name: 'Races & events' }).click();
-  await expect(page.getByText('Bike Clinic', { exact: true })).toBeVisible();
-  await page.getByRole('radio', { name: 'Running', exact: true }).click();
-  await expect(page.getByRole('radio', { name: 'Running', exact: true })).toBeChecked();
-  await expect(page.getByText('Bike Clinic', { exact: true })).toHaveCount(0);
+  await page.getByRole('tab', { name: 'Events', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Bandung Race' })).toBeVisible();
+  await expect(page.getByText('Jazz Night', { exact: true })).toHaveCount(0);
   await capture(page, 'localloop-filtered');
-  await page.getByRole('textbox', { name: 'Search events' }).fill('unknown');
-  await expect(page.getByText('No matches. Change the search or category.')).toBeVisible();
-  await page.getByRole('textbox', { name: 'Search events' }).fill('bandung');
-  await page.getByRole('button', { name: 'Lihat acara Bandung Race' }).click();
+  await page.getByRole('textbox', { name: 'Search routes, events, and facilities' }).fill('unknown');
+  await expect(page.getByText('No matches found')).toBeVisible();
+  await page.getByRole('textbox', { name: 'Search routes, events, and facilities' }).fill('bandung');
+  await page.getByRole('button', { name: 'Bandung Race' }).click();
   await expect(page.getByRole('button', { name: 'Buat rencana kunjungan' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Simpan ke kalender latihan' }).click();
   await expect(page.getByRole('button', { name: 'Hapus dari kalender latihan' })).toBeVisible();
   await page.getByRole('button', { name: 'Kembali ke acara LocalLoop' }).click();
-  await page.getByRole('button', { name: 'Kembali ke Explore' }).click();
   await page.getByRole('tab', { name: 'Activity' }).click();
   await page.getByRole('button', { name: 'Training calendar' }).click();
   await expect(page.getByRole('heading', { name: 'Training calendar' })).toBeVisible();
@@ -261,13 +259,13 @@ test('CourtSlot marks old availability as unconfirmed but assesses the exact sel
       indicators: [{ type: 'us_aqi', status: 'available', value: 42 }] }] } });
   });
   await page.getByRole('tab', { name: 'Explore' }).click();
-  await page.getByRole('button', { name: 'Public facilities', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Public facilities' })).toBeVisible();
-  await page.getByRole('radio', { name: 'Taman' }).click();
+  await page.getByRole('tab', { name: 'Facilities', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Test park' })).toBeVisible();
+  await page.getByRole('textbox', { name: 'Search routes, events, and facilities' }).fill('taman');
   await expect(page.getByRole('button', { name: 'Test library' })).toHaveCount(0);
-  await page.getByRole('textbox', { name: 'Search facilities' }).fill('unknown');
-  await expect(page.getByText('No matches. Change the search or category.')).toBeVisible();
-  await page.getByRole('textbox', { name: 'Search facilities' }).fill('park');
+  await page.getByRole('textbox', { name: 'Search routes, events, and facilities' }).fill('unknown');
+  await expect(page.getByText('No matches found')).toBeVisible();
+  await page.getByRole('textbox', { name: 'Search routes, events, and facilities' }).fill('park');
   await capture(page, 'courtslot-filtered');
   await page.getByRole('button', { name: 'Test park' }).click();
   await expect(page.getByText('Status belum terkonfirmasi', { exact: true })).toBeVisible();
