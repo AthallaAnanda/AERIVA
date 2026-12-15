@@ -6,7 +6,7 @@ import { StatusBar } from 'expo-status-bar';
 import { Activity, ArrowLeft, BarChart2, Bike, ChevronDown, ChevronRight, ChevronUp, Flag, Footprints, Heart, Lock, Map, Mountain, Pause, Pencil, Play, Share2, SlidersHorizontal, Square, Wind, X } from 'lucide-react-native';
 import { localClock, localDay } from '../domain';
 import { Button, colors, Field, Label, Note, Page, Row, styles } from './PivotUI';
-import { canTrackSport, displayTime, noSignalMs, performanceLabel } from './recordingModel';
+import { canTrackSport, displayTime, noSignalMs, performanceLabel, recentMovementHeading } from './recordingModel';
 import type { Draft, ForecastSnapshot, Intervals, Point, SavedActivity, Sport } from './recordingModel';
 import { newActivityId } from './recorder';
 import type { Recorder } from './useRecorder';
@@ -144,7 +144,8 @@ export function RecordingScreen({ recorder, token, back, saved }: { recorder: Re
   const [discard, setDiscard] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const [sensor, showSensor] = useState(false);
-  const [map, showMap] = useState(false);
+  const [map, showMap] = useState(true);
+  const [hiddenOnlineMapDraft, setHiddenOnlineMapDraft] = useState<string>();
   const draft = recorder.draft;
   const storedRoute = useLocalRoute(recorder, draft?.routeId);
   const planned = storedRoute.route;
@@ -238,7 +239,10 @@ export function RecordingScreen({ recorder, token, back, saved }: { recorder: Re
     <StatusBar style="dark" />
     {mapVisible ? <>
       <View style={s.mapCanvas}>
-        <RouteMap fill controlsBottom={30} recording points={recorder.trace} planned={planned?.points} offline={storedRoute.map} />
+        <RouteMap fill controlsBottom={30} autoLoadOnlineMap showUserLocation points={recorder.trace} position={recorder.trace.at(-1)}
+          movementHeading={paused || gpsLost ? undefined : recentMovementHeading(recorder.trace, Date.now())}
+          planned={planned?.points} offline={storedRoute.map}
+          onlineMap={{ enabled: hiddenOnlineMapDraft !== draft.id, setEnabled: enabled => setHiddenOnlineMapDraft(enabled ? undefined : draft.id) }} />
         <View pointerEvents="box-none" style={[s.mapHeader, { top }]}>
           <Pressable accessibilityRole="button" accessibilityLabel="Air & Forecast" onPress={() => setPanel('air')} style={s.mapAir}>
             <Wind size={15} color={colors.ink} /><Text style={s.prepHeading}>{draft.forecast?.aq == null ? 'Show detail' : `${draft.forecast.aq} US AQI · Show detail`}</Text>

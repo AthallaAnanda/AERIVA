@@ -404,6 +404,34 @@ test('the online basemap is opt-in and tile failure leaves Record and private ro
   await expect(page.getByText('Private routes require the AERIVA native build and a verified device account.')).toBeVisible();
 });
 
+test('using current GPS location on Home loads the basemap automatically', async ({ page, context }) => {
+  await context.grantPermissions(['geolocation']);
+  await context.setGeolocation({ latitude: -6.1754, longitude: 106.8272 });
+  let requests = 0;
+  await page.route('https://aeriva-tests.invalid/**', route => {
+    requests++;
+    return route.fulfill({ contentType: 'image/png',
+      body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2sAAAAASUVORK5CYII=', 'base64') });
+  });
+  await signIn(page);
+  expect(requests).toBe(0);
+  await page.getByRole('button', { name: 'Use current location for forecast' }).click();
+  await expect(page.getByRole('button', { name: 'Search locations. Current area: Current location' })).toBeVisible();
+  await expect.poll(() => requests).toBeGreaterThan(0);
+  await expect(page.getByText('Basemap unavailable', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Basemap could not be loaded', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Hide online map', exact: true })).toBeVisible();
+  const pin = page.getByTestId('user-location-marker');
+  const heading = pin.getByTestId('user-heading');
+  await expect(pin).toBeVisible();
+  await expect(heading).toHaveCount(0);
+  await page.evaluate(() => {
+    window.dispatchEvent(new DeviceOrientationEvent('deviceorientationabsolute', { absolute: true, alpha: 270 }));
+  });
+  await expect(heading).toBeVisible();
+  await expect(heading).toHaveAttribute('transform', 'rotate(90)');
+});
+
 test('map zoom works through keyboard, wheel and pinch without visible buttons or private tile requests', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   let tiles = 0;

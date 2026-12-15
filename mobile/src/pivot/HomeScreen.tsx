@@ -43,7 +43,8 @@ export function HomeScreen({ area, centre, position, sport, forecast, nextPlan, 
   return <View style={s.root}>
     <RouteMap key={`${centre?.lat}:${centre?.lon}:${position ? 'device' : 'district'}`}
       fill controlsBottom={controlsBottom} centre={centre} position={position ?? centre}
-      publicArea={Boolean(centre && !position)} locate={controls.locate} />
+      publicArea={Boolean(centre && !position)} autoLoadOnlineMap={Boolean(position)}
+      showUserLocation={Boolean(position)} locate={controls.locate} />
     {!search && <View style={[s.topBar, { top }]}>
       <Pressable accessibilityRole="button" accessibilityLabel={`Change sport: ${sport}`} onPress={controls.chooseSport} style={s.sport}>
         <SportIcon size={19} color={colors.ink} strokeWidth={2} /><ChevronDown size={13} color={colors.ink} strokeWidth={2} />

@@ -119,6 +119,20 @@ export function distanceBetween(a: Pick<Fix, 'lat' | 'lon'>, b: Pick<Fix, 'lat' 
   return 12_742_000 * Math.asin(Math.sqrt(Math.min(1, Math.max(0, half))));
 }
 
+export function recentMovementHeading(points: readonly Point[], now: number) {
+  const previous = points.at(-2);
+  const current = points.at(-1);
+  if (!previous || !current || previous.segment !== current.segment ||
+    now - current.at > 12_000 || current.at - previous.at > 12_000) return undefined;
+  const north = previous.lat * degree;
+  const targetNorth = current.lat * degree;
+  const east = (current.lon - previous.lon) * degree;
+  const y = Math.sin(east) * Math.cos(targetNorth);
+  const x = Math.cos(north) * Math.sin(targetNorth) - Math.sin(north) * Math.cos(targetNorth) * Math.cos(east);
+  if (x === 0 && y === 0) return undefined;
+  return (Math.atan2(y, x) / degree + 360) % 360;
+}
+
 export function applyFixes(draft: Draft, fixes: readonly Fix[], now: Clock) {
   let next = advance(draft, now);
   const points: Point[] = [];

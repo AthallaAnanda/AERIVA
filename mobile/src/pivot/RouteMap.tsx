@@ -12,6 +12,7 @@ import type { Camera, Coordinate, RoutePoint } from './routeGeometry';
 import { configuredMap, tileKey, tileUrl } from './routeTiles';
 import type { OfflineMap } from './routeTiles';
 import { VectorBasemap } from './VectorBasemap';
+import { UserLocationMarker } from './UserLocationMarker';
 
 const height = 218;
 const maxWidth = 750;
@@ -30,21 +31,25 @@ function lines(points: readonly RoutePoint[], camera: Camera, width: number, hei
   return paths;
 }
 
-export function RouteMap({ points = [], planned = [], centre, position, dark, recording, offline, fill, controlsBottom = 12,
-  publicArea, locate, onMapOnly, interactivePreview }: {
+export function RouteMap({ points = [], planned = [], centre, position, dark, offline, fill, controlsBottom = 12,
+  publicArea, locate, onMapOnly, interactivePreview, onlineMap, autoLoadOnlineMap, showUserLocation, movementHeading }: {
   points?: readonly RoutePoint[]; planned?: readonly RoutePoint[]; centre?: Coordinate; position?: Coordinate;
-  dark?: boolean; recording?: boolean; offline?: OfflineMap; fill?: boolean; controlsBottom?: number;
+  dark?: boolean; offline?: OfflineMap; fill?: boolean; controlsBottom?: number; autoLoadOnlineMap?: boolean;
   publicArea?: boolean; locate?: () => void; onMapOnly?: boolean; interactivePreview?: boolean;
+  showUserLocation?: boolean; movementHeading?: number;
+  onlineMap?: { enabled: boolean; setEnabled: (enabled: boolean) => void };
 }) {
   const [size, setSize] = useState({ width: 320, height });
   const visible = useIsFocused();
   const { width, height: mapHeight } = size;
   const [moved, move] = useState<Camera>();
-  const [online, setOnline] = useState(Boolean(publicArea && !provider));
+  const [localOnline, setLocalOnline] = useState(Boolean(autoLoadOnlineMap || publicArea && !provider));
+  const online = onlineMap?.enabled ?? localOnline;
+  const setOnline = onlineMap?.setEnabled ?? setLocalOnline;
   const [fail, setFail] = useState(false);
   const [vectorState, setVectorState] = useState<'loading' | 'ready' | 'failed'>('loading');
-  const fitted = fitMap([...planned, ...points, ...(position ? [position] : []), ...(!points.length && !planned.length && centre ? [centre] : [])], width, mapHeight);
-  const focus = fill && fitted && !points.length && !planned.length ? { ...fitted, zoom: 16 } : fitted;
+  const fitted = fitMap(position ? [position] : [...planned, ...points, ...(!points.length && !planned.length && centre ? [centre] : [])], width, mapHeight);
+  const focus = fill && fitted && (position || !points.length && !planned.length) ? { ...fitted, zoom: 16 } : fitted;
   const camera = moved ?? focus;
   const canZoom = Boolean(camera && (!onMapOnly || interactivePreview));
   const current = useRef(camera);
@@ -124,8 +129,8 @@ export function RouteMap({ points = [], planned = [], centre, position, dark, re
       node.removeEventListener('wheel', wheel);
     };
   }, [canZoom, fill, onMapOnly]);
-  const liveTiles = Boolean(provider && visible && online && !recording && camera && !fail);
-  const vector = !provider && visible && online && !recording && camera;
+  const liveTiles = Boolean(provider && visible && online && camera && !fail);
+  const vector = !provider && visible && online && camera;
   const showOffline = Boolean(offline && (!vector || vectorState === 'failed') && !liveTiles);
   const tiles = camera && (liveTiles || showOffline) ? scaledTiles(camera, width, mapHeight) : [];
   const offlineVisible = offline && !liveTiles ? tiles.filter(tile => offline.tiles[tileKey(tile)]).length : 0;
@@ -134,8 +139,14 @@ export function RouteMap({ points = [], planned = [], centre, position, dark, re
   const mapFailed = fail || (!!vector && vectorState === 'failed');
   const hasMap = liveTiles || !!vector && vectorState === 'ready' || offlineVisible > 0;
   const toggleTiles = () => { setVectorState('loading'); setOnline(!online || mapFailed); setFail(false); };
+  const mapAction = online && !mapFailed ? 'Hide online map' : autoLoadOnlineMap && mapFailed ? 'Retry online map' : 'Load online map';
+  const showMapActionLabel = autoLoadOnlineMap && (!online || mapFailed);
+  const showTileNotice = fill && camera && !online && (!autoLoadOnlineMap || locate);
   const mapStatus = offlineVisible ? offlineVisible < tiles.length ? 'Partial offline area' : 'Offline basemap'
-    : mapFailed ? 'Basemap could not be loaded' : vector ? 'Loading map…' : offline ? 'Outside downloaded map' : 'Basemap unavailable';
+    : mapFailed ? 'Basemap could not be loaded' : vector ? 'Loading map…'
+    : autoLoadOnlineMap ? (position && !online ? 'Current location' : undefined)
+    : offline ? 'Outside downloaded map' : 'Basemap unavailable';
+  const showMapStatus = !onMapOnly && (offlineVisible > 0 || (!hasMap && (mapStatus || showTileNotice)));
   return <View style={[s.shell, dark && s.dark, fill && s.shellFill]}>
     <View ref={viewport} style={[s.viewport, fill && s.viewportFill]} onLayout={event => {
       const layout = event.nativeEvent.layout;
@@ -168,30 +179,34 @@ export function RouteMap({ points = [], planned = [], centre, position, dark, re
                 strokeDasharray="5 4" strokeWidth={4} strokeLinejoin="round" />)}
               {lines(points, camera, width, mapHeight).map((path, i) => <Polyline key={`trace:${i}`} points={path.join(' ')} fill="none"
                 stroke={dark ? colors.yellow : '#A64819'} strokeWidth={4} strokeLinecap="round" strokeLinejoin="round" />)}
-              {pin && <Circle cx={pin.x} cy={pin.y} r={5} fill={dark ? colors.yellow : '#A64819'} stroke={colors.canvas} strokeWidth={2} />}
+              {pin && (visible && showUserLocation && position ? <UserLocationMarker {...pin} movementHeading={movementHeading} />
+                : <Circle cx={pin.x} cy={pin.y} r={5} fill={dark ? colors.yellow : '#A64819'} stroke={colors.canvas} strokeWidth={2} />)}
             </Svg>}
           </Animated.View>
         </View>
       </GestureDetector>
-      {(!hasMap || offlineVisible > 0) && !onMapOnly && <View pointerEvents="none" style={[s.badge,
-        fill ? { bottom: controlsBottom + 58, maxWidth: '65%' } : s.badgeInline, dark && s.dark]}>
-        <Label light={dark} muted={!dark} small>{mapStatus}</Label>
-        {fill && camera && !recording && !online && <Label muted small>Online tiles share the viewed area.</Label>}
+      {showMapStatus && <View pointerEvents="none" style={[s.badge,
+        fill ? { bottom: controlsBottom + (showMapActionLabel ? 100 : 58), maxWidth: '65%' } : s.badgeInline, dark && s.dark]}>
+        {mapStatus && <Label light={dark} muted={!dark} small>{mapStatus}</Label>}
+        {showTileNotice && <Label muted small>Online tiles share the viewed area.</Label>}
       </View>}
     </View>
     {camera && fill && !onMapOnly && <View style={[s.floatControls, { bottom: controlsBottom }]} pointerEvents="box-none">
-      {!recording && <Pressable accessibilityRole="button" accessibilityLabel={online && !mapFailed ? 'Hide online map' : 'Load online map'}
+      <Pressable accessibilityRole="button" accessibilityLabel={mapAction}
+        accessibilityHint={showMapActionLabel ? 'Shares the viewed area with the map provider' : undefined}
         onPress={toggleTiles}
-        style={[s.fab, online && !mapFailed && s.fabActive]}><Layers size={19} color={online && !mapFailed ? colors.canvas : colors.ink} /></Pressable>}
-      <Pressable accessibilityRole="button" accessibilityLabel={locate ? 'Use current location for forecast' : 'Fit map'}
+        style={[s.fab, online && !mapFailed && s.fabActive, showMapActionLabel && s.mapAction]}>
+        <Layers size={19} color={online && !mapFailed ? colors.canvas : colors.ink} />
+        {showMapActionLabel && <Label small>{mapAction}</Label>}
+      </Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel={locate ? 'Use current location for forecast' : position ? 'Recenter on current location' : 'Fit map'}
         onPress={() => { move(undefined); locate?.(); }} style={s.fab}><LocateFixed size={19} color={colors.ink} /></Pressable>
     </View>}
     {camera && !fill && <View style={s.controls}>
       <Control label="Fit map" text="Fit" pressed={() => move(undefined)} />
-      {!recording && <Control label={online && !mapFailed ? 'Hide online map' : 'Load online map'} text={online && !mapFailed ? 'Hide online map' : 'Load online map'}
-        pressed={toggleTiles} />}
+      <Control label={mapAction} text={mapAction} pressed={toggleTiles} />
     </View>}
-    {camera && !recording && !online && !fill && <Label light={dark} muted={!dark} small>Online tiles share the area being viewed with the map provider.</Label>}
+    {camera && !online && !fill && <Label light={dark} muted={!dark} small>Online tiles share the area being viewed with the map provider.</Label>}
     {!!planned.length && !fill && <Label light={dark} muted={!dark} small>Blue dashed line: saved route, not verified road access. Breaks are not connected.</Label>}
   </View>;
 }
@@ -211,6 +226,7 @@ const s = StyleSheet.create({
   floatControls: { position: 'absolute', right: 16, gap: 8, alignItems: 'flex-end' },
   fab: { width: 44, height: 44, borderRadius: 22, backgroundColor: colors.canvas, alignItems: 'center', justifyContent: 'center' },
   fabActive: { backgroundColor: colors.ink },
+  mapAction: { width: 'auto', paddingHorizontal: 12, flexDirection: 'row', gap: 8 },
   controls: { flexDirection: 'row', flexWrap: 'wrap', padding: 6, gap: 6 },
   control: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8,
     borderRadius: 8, backgroundColor: colors.canvas },

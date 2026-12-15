@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { advance, applyCommand, applyFixes, manualDistanceMetres, newDraft, nextRecordingHours, performanceLabel, recordingSplitTimes } from '../src/pivot/recordingModel.ts';
+import { advance, applyCommand, applyFixes, manualDistanceMetres, newDraft, nextRecordingHours, performanceLabel, recentMovementHeading, recordingSplitTimes } from '../src/pivot/recordingModel.ts';
 import { createRecordingStore } from '../src/pivot/recordingStore.ts';
 import { verifiedGeneration } from '../src/pivot/recordingIdentity.ts';
 import { summaryCard, summaryCardSvg } from '../src/pivot/summaryCard.ts';
@@ -9,6 +9,14 @@ import { summaryCard, summaryCardSvg } from '../src/pivot/summaryCard.ts';
 const epoch = Date.UTC(2026, 11, 10, 0, 0);
 const clock = (seconds, run = 'process-a', wall = epoch + seconds * 1000) => ({ wall, tick: seconds * 1000, run });
 const fix = (seconds, lon, accuracy = 5) => ({ at: epoch + seconds * 1000, lat: -6.2, lon, accuracy });
+
+test('the GPS direction uses recent movement within a continuous segment', () => {
+  const from = { ...fix(0, 179.999), segment: 0 };
+  const to = { ...fix(3, -179.999), segment: 0 };
+  assert.equal(Math.round(recentMovementHeading([from, to], clock(4).wall)), 90);
+  assert.equal(recentMovementHeading([from, to], clock(16).wall), undefined);
+  assert.equal(recentMovementHeading([from, { ...to, segment: 1 }], clock(4).wall), undefined);
+});
 
 test('recording insights show only upcoming forecast readings and completed kilometre times', () => {
   const hour = (offset, aq) => ({ at: new Date(epoch + offset * 3600_000).toISOString(), aq, heat: null, rain: null });
