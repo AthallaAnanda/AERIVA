@@ -43,7 +43,6 @@ type AnimatedSplashProps = {
 
 export function AnimatedSplash({ ready, fontLoaded, onFinish }: AnimatedSplashProps) {
   const [wordWidth, setWordWidth] = useState(DEFAULT_WORD_WIDTH);
-  const [measured, setMeasured] = useState(false);
   const [sequenceDone, setSequenceDone] = useState(false);
   const [exiting, setExiting] = useState(false);
   const [reduceMotion, setReduceMotion] = useState<boolean | null>(null);
@@ -67,7 +66,7 @@ export function AnimatedSplash({ ready, fontLoaded, onFinish }: AnimatedSplashPr
   }, []);
 
   useEffect(() => {
-    if (reduceMotion === null || !measured || startedRef.current) return;
+    if (reduceMotion === null || startedRef.current) return;
     startedRef.current = true;
 
     if (reduceMotion) {
@@ -120,7 +119,7 @@ export function AnimatedSplash({ ready, fontLoaded, onFinish }: AnimatedSplashPr
       // 3. Confident hold on complete "AERIVA" wordmark before entering UI
       Animated.delay(850),
     ]).start(() => setSequenceDone(true));
-  }, [measured, reduceMotion, markOpacity, markScale, reveal, wordReveal]);
+  }, [reduceMotion, markOpacity, markScale, reveal, wordReveal]);
 
   useEffect(() => {
     if (!sequenceDone || !ready || exitedRef.current) return;
@@ -153,6 +152,13 @@ export function AnimatedSplash({ ready, fontLoaded, onFinish }: AnimatedSplashPr
       }),
     ]).start(() => onFinish());
   }, [sequenceDone, ready, reduceMotion, overlayOpacity, overlayScale, onFinish]);
+
+  useEffect(() => {
+    if (!ready) return;
+    // The splash must release the ready app even if a platform drops an animation callback.
+    const timeout = setTimeout(onFinish, 3000);
+    return () => clearTimeout(timeout);
+  }, [ready, onFinish]);
 
   const centerOffset = (wordWidth + LOCKUP_GAP) / 2;
   const markTranslateX = reveal.interpolate({
@@ -199,7 +205,6 @@ export function AnimatedSplash({ ready, fontLoaded, onFinish }: AnimatedSplashPr
           onLayout={event => {
             const w = event.nativeEvent.layout.width;
             if (w > 0) setWordWidth(w);
-            if (!measured) setMeasured(true);
           }}
         >
           <Animated.View

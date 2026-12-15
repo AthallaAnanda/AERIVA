@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Image, PanResponder, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { GestureDetector, usePinchGesture } from 'react-native-gesture-handler';
 import Animated, { useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
@@ -6,13 +6,17 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { Layers, LocateFixed } from 'lucide-react-native';
 import { useIsFocused } from '@react-navigation/native';
 import Svg, { Circle, Polyline } from 'react-native-svg';
-import { colors, Label } from './PivotUI';
+import { colors, Label, LoadingLabel } from './PivotUI';
 import { fitMap, project, scaledTiles, shiftMap, zoomMap } from './routeGeometry';
 import type { Camera, Coordinate, RoutePoint } from './routeGeometry';
 import { configuredMap, tileKey, tileUrl } from './routeTiles';
 import type { OfflineMap } from './routeTiles';
-import { VectorBasemap } from './VectorBasemap';
 import { UserLocationMarker } from './UserLocationMarker';
+
+const LazyVectorBasemap = lazy(async () => {
+  const { VectorBasemap } = await import('./VectorBasemap');
+  return { default: VectorBasemap };
+});
 
 const height = 218;
 const maxWidth = 750;
@@ -146,7 +150,8 @@ export function RouteMap({ points = [], planned = [], centre, position, dark, of
     : mapFailed ? 'Basemap could not be loaded' : vector ? 'Loading map…'
     : autoLoadOnlineMap ? (position && !online ? 'Current location' : undefined)
     : offline ? 'Outside downloaded map' : 'Basemap unavailable';
-  const showMapStatus = !onMapOnly && (offlineVisible > 0 || (!hasMap && (mapStatus || showTileNotice)));
+  const mapLoading = Boolean(vector && vectorState === 'loading' && !offlineVisible);
+  const showMapStatus = onMapOnly ? mapLoading : offlineVisible > 0 || (!hasMap && (mapStatus || showTileNotice));
   return <View style={[s.shell, dark && s.dark, fill && s.shellFill]}>
     <View ref={viewport} style={[s.viewport, fill && s.viewportFill]} onLayout={event => {
       const layout = event.nativeEvent.layout;
@@ -173,7 +178,9 @@ export function RouteMap({ points = [], planned = [], centre, position, dark, of
                 onError={liveTiles ? () => setFail(true) : undefined} fadeDuration={0}
                 style={{ position: 'absolute', width: tile.size, height: tile.size, left: tile.left, top: tile.top }} />;
             })}
-            {vector && vectorState !== 'failed' && <VectorBasemap camera={vector} width={width} height={mapHeight} onStatus={setVectorState} />}
+            {vector && vectorState !== 'failed' && <Suspense fallback={null}>
+              <LazyVectorBasemap camera={vector} width={width} height={mapHeight} onStatus={setVectorState} />
+            </Suspense>}
             {camera && <Svg width={width} height={mapHeight} style={StyleSheet.absoluteFill} pointerEvents="none" aria-hidden>
               {lines(planned, camera, width, mapHeight).map((path, i) => <Polyline key={`route:${i}`} points={path.join(' ')} fill="none" stroke="#2367AF"
                 strokeDasharray="5 4" strokeWidth={4} strokeLinejoin="round" />)}
@@ -187,7 +194,8 @@ export function RouteMap({ points = [], planned = [], centre, position, dark, of
       </GestureDetector>
       {showMapStatus && <View pointerEvents="none" style={[s.badge,
         fill ? { bottom: controlsBottom + (showMapActionLabel ? 100 : 58), maxWidth: '65%' } : s.badgeInline, dark && s.dark]}>
-        {mapStatus && <Label light={dark} muted={!dark} small>{mapStatus}</Label>}
+        {mapLoading ? <LoadingLabel light={dark}>Loading map…</LoadingLabel>
+          : mapStatus && <Label light={dark} muted={!dark} small>{mapStatus}</Label>}
         {showTileNotice && <Label muted small>Online tiles share the viewed area.</Label>}
       </View>}
     </View>

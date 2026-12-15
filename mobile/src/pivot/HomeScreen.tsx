@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Bike, ChevronDown, ChevronRight, Footprints, Lock, Mountain, Route } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { LiveOutlookData, Point } from '../ApiService';
@@ -64,10 +64,12 @@ export function HomeScreen({ area, centre, position, sport, forecast, nextPlan, 
     <Pressable accessibilityRole="button" accessibilityLabel="Open air quality forecast" accessibilityHint={`${status}. ${area}.`}
       onPress={controls.weather} style={[s.aqiCard, { bottom: controlsBottom }]}>
       <View style={[s.aqiCircle, { borderColor: aqi == null ? colors.line : aqi <= 50 ? colors.good : '#D49B00' }]}>
-        <Text style={s.small}>{aqi ?? '—'}</Text>
+        {forecast.loading && aqi == null
+          ? <ActivityIndicator size="small" color={colors.ink} accessible={false} importantForAccessibility="no" />
+          : <Text style={s.small}>{aqi ?? '—'}</Text>}
       </View>
       <View style={{ flexShrink: 1, gap: 1 }}>
-        <Text style={s.small} numberOfLines={1}>{status}</Text>
+        <Text accessibilityLiveRegion="polite" style={s.small} numberOfLines={1}>{status}</Text>
         <Text style={s.meta} numberOfLines={1}>{temperature != null ? `Feels like ${temperature}°C` : area}</Text>
       </View>
       <ChevronRight size={14} color={colors.muted} />

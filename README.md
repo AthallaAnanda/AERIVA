@@ -1,10 +1,41 @@
-# AERIVA: Dokumentasi Core API
+# AERIVA
 
-Tugas 2 · II3160 Teknologi Sistem Terintegrasi
+AERIVA adalah aplikasi olahraga luar ruang untuk merekam aktivitas GPS atau durasi, meninjau riwayat privat, dan merencanakan kegiatan menurut prakiraan udara dan cuaca. Explore menyatukan pencarian rute tersimpan, acara olahraga dari LocalLoop, serta fasilitas dan slot dari CourtSlot.
 
-AERIVA menyediakan penilaian lingkungan dan rekomendasi waktu aktivitas luar ruang berdasarkan prakiraan kualitas udara, suhu, indeks UV, dan hujan. Hasil penilaian bersifat informatif dan bukan saran medis.
+Proyek Apaya Papaya K02 untuk II3160 Teknologi Sistem Terintegrasi dan II3140 Pengembangan Aplikasi Web dan Mobile.
 
-## Arsitektur
+| Direktori | Isi |
+| --- | --- |
+| [`mobile/`](mobile/) | Aplikasi React Native dan Expo untuk Android |
+| [`mobile-rules/`](mobile-rules/) | Aturan domain yang dipakai aplikasi |
+| [`app/`](app/) | Core API FastAPI untuk akun, prakiraan, dan penilaian lingkungan |
+| [`integration_service/`](integration_service/) | Integrator LocalLoop dan CourtSlot |
+| [`activity_service/`](activity_service/) | Layanan aktivitas dan komunitas untuk pengujian staging |
+
+## Jalankan aplikasi Android
+
+Gunakan Node.js yang didukung Expo SDK 58 dan Android Studio. Clone seluruh repositori agar Metro dapat mengakses `mobile-rules/`.
+
+```sh
+cd mobile
+npm ci
+npx expo run:android --device
+```
+
+Untuk development build yang sudah terpasang, jalankan `npx expo start --dev-client` dari `mobile/`. Uji perekaman GPS dan penyimpanan lokal melalui development build Android. Detail akun uji, pemeriksaan, dan konfigurasi pengembangan tersedia di [README mobile](mobile/README.md).
+
+## Build APK pengumpulan di EAS Cloud
+
+Jalankan dari `mobile/` dalam checkout bersih di branch `main`. Akun Expo harus punya akses ke proyek EAS yang sudah terhubung.
+
+```sh
+npx --yes eas-cli@latest whoami
+npx --yes eas-cli@latest build --platform android --profile submission
+```
+
+Profil `submission` menghasilkan APK yang ditandatangani untuk distribusi internal. Core dan integrator memakai HTTPS. Setelah build selesai, unduh APK dari halaman EAS, uji instalasi dan login di Android tanpa Metro, lalu simpan sebagai `Aplikasi_Release.apk`. Gunakan [panduan APK Expo](https://docs.expo.dev/build-reference/apk/) dan [konfigurasi profil](mobile/eas.json) untuk rincian build.
+
+## Arsitektur layanan inti
 
 Cloudflare Tunnel menerima request HTTPS publik. Connector `cloudflared` yang berjalan sebagai service systemd di STB meneruskan request ke CasaOS Gateway pada `localhost:80`. Route AERIVA di CasaOS meneruskan `/api/v1/`, `/docs`, dan `/openapi.json` ke Nginx di `127.0.0.1:8082`. Nginx meneruskan request ke FastAPI.
 
@@ -108,7 +139,7 @@ Contoh dipersingkat untuk menampilkan satu indikator yang tidak tersedia.
 | `429` | Rate limit tercapai. Tunggu sesuai jumlah detik pada header `Retry-After`. |
 | `503` | Sumber data atau basis data tidak tersedia. |
 
-Rate limit endpoint lingkungan adalah 60 request per menit per API key. Gateway juga menerapkan rate limit tambahan. Contoh error response:
+Dokumentasi OpenAPI publik merinci endpoint dan parameter pada deployment yang sedang berjalan. Rate limit endpoint lingkungan adalah 60 request per menit per API key. Gateway juga menerapkan rate limit tambahan. Contoh error response:
 
 ```json
 {"error":{"code":"INVALID_API_KEY","message":"Kirim X-API-Key yang valid."}}

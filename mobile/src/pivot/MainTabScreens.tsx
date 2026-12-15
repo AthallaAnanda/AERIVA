@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ActivityIndicator, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Bell, Bike, Calendar, CalendarDays, ChevronRight, CloudSun, LocateFixed, Lock, LogOut, MapPin, Monitor, Search, Smartphone, Trophy, Users, Watch, X } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Line, Path } from 'react-native-svg';
 import { ApiError, getLocalEvents, getPublicFacilities } from '../ApiService';
 import type { LocalEvent, PublicFacility } from '../ApiService';
 import { localDay } from '../domain';
-import { Button, colors, Field, Note, Page } from './PivotUI';
+import { Button, colors, Field, LoadingLabel, Note, Page } from './PivotUI';
 import { displayTime, manualDistanceMetres } from './recordingModel';
 import type { SavedActivity } from './recordingModel';
 import type { Recorder } from './useRecorder';
@@ -89,8 +89,8 @@ export function ExploreScreen({ area, centre, route, token, select, openRoute, o
   const [filter, setFilter] = useState<Category | 'all'>('all');
   const [query, setQuery] = useState('');
   const [attempt, setAttempt] = useState(0);
-  const [eventsState, setEventsState] = useState<{ items?: LocalEvent[]; loading: boolean; error?: ApiError }>({ loading: false });
-  const [facilitiesState, setFacilitiesState] = useState<{ items?: PublicFacility[]; loading: boolean; error?: ApiError }>({ loading: false });
+  const [eventsState, setEventsState] = useState<{ items?: LocalEvent[]; loading: boolean; error?: ApiError }>({ loading: Boolean(token) });
+  const [facilitiesState, setFacilitiesState] = useState<{ items?: PublicFacility[]; loading: boolean; error?: ApiError }>({ loading: Boolean(token) });
 
   useEffect(() => {
     if (!token) {
@@ -179,8 +179,8 @@ export function ExploreScreen({ area, centre, route, token, select, openRoute, o
         {signInAgain && <Button secondary onPress={signInAgain}>Sign in</Button>}
       </View> : <>
         {loadingCatalog && <View style={s.loadingRow}>
-          <ActivityIndicator color={colors.ink} />
-          <Text accessibilityLiveRegion="polite" style={s.muted}>Loading sport events & facilities…</Text>
+          <LoadingLabel>{filter === 'events' ? 'Loading sport events…'
+            : filter === 'facilities' ? 'Loading facilities…' : 'Loading sport events & facilities…'}</LoadingLabel>
         </View>}
         {!!catalog.length && <View>
           {catalog.map(item => <Pressable key={item.key} accessibilityRole="button" accessibilityLabel={item.title} onPress={item.open} style={s.row}>
@@ -306,7 +306,8 @@ export function ActivityScreen({ history, hasDraft, loading, monthlyGoal, editGo
     <MonthCard history={history} day={today} goal={monthlyGoal} editGoal={editGoal} />
     <View>
       <View style={h.historyHeader}><Text accessibilityRole="header" style={s.sectionTitle}>History</Text>
-        <Text style={h.subtle}>{loading ? 'Opening…' : `${history.length} ${history.length === 1 ? 'activity' : 'activities'}`}</Text>
+        {loading ? <LoadingLabel>Opening activity history…</LoadingLabel>
+          : <Text style={h.subtle}>{`${history.length} ${history.length === 1 ? 'activity' : 'activities'}`}</Text>}
       </View>
       {!loading && !history.length && <View style={h.empty}><Text style={h.activityTitle}>No activities yet</Text>
         <Text style={h.subtle}>Record an activity, add a manual entry, or import from a device.</Text>

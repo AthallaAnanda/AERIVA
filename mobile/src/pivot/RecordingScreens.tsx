@@ -1,11 +1,11 @@
 import { Fragment, useRef, useState } from 'react';
-import { ActivityIndicator, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { usePreventRemove } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Activity, ArrowLeft, BarChart2, Bike, ChevronDown, ChevronRight, ChevronUp, Flag, Footprints, Heart, Lock, Map, Mountain, Pause, Pencil, Play, Share2, SlidersHorizontal, Square, Wind, X } from 'lucide-react-native';
 import { localClock, localDay } from '../domain';
-import { Button, colors, Field, Label, Note, Page, Row, styles } from './PivotUI';
+import { LoadingLabel, Button, colors, Field, Label, Note, Page, Row, styles } from './PivotUI';
 import { canTrackSport, displayTime, noSignalMs, performanceLabel, recentMovementHeading } from './recordingModel';
 import type { Draft, ForecastSnapshot, Intervals, Point, SavedActivity, Sport } from './recordingModel';
 import { newActivityId } from './recorder';
@@ -92,7 +92,7 @@ export function RecordPrep({ recorder, sport, selectSport, choose, back, open, m
         </View>
         {intervals && <Label muted small>{`${intervals.repeats} repeats · ${displayTime(intervals.workMs)} work / ${displayTime(intervals.restMs)} rest`}</Label>}
         {routeId && !planned.loading && !planned.route && <Label muted small>Planned route unavailable. You can still record without it.</Label>}
-        {recorder.loading || planned.loading ? <ActivityIndicator color={colors.ink} /> : recorder.draft ? <Button onPress={open}>Recover recording</Button>
+        {recorder.loading || planned.loading ? <LoadingLabel>Preparing recorder…</LoadingLabel> : recorder.draft ? <Button onPress={open}>Recover recording</Button>
           : recorder.enabled ? <>
             <Pressable accessibilityRole="button" accessibilityLabel={canTrackSport(sport) ? 'Start GPS recording' : 'Record duration only'}
               accessibilityState={{ disabled: recorder.busy }} disabled={recorder.busy} onPress={() => void start(canTrackSport(sport))} style={s.start}>

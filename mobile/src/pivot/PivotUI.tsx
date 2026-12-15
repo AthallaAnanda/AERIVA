@@ -1,5 +1,5 @@
 import type { ComponentProps, ReactNode } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ArrowLeft, Check, ChevronRight, Play } from 'lucide-react-native';
 import { StravaActivityIcon, StravaHomeIcon, StravaMapsIcon, StravaProfileIcon } from './StravaIcons';
@@ -36,6 +36,15 @@ export function Dock({ tab, select, record }: { tab: Tab; select: (tab: Tab) => 
 
 export function Label({ children, small, muted, light }: { children: ReactNode; small?: boolean; muted?: boolean; light?: boolean }) {
   return <Text style={[styles.label, muted && styles.muted, small && styles.small, light && styles.light]}>{children}</Text>;
+}
+
+export function LoadingLabel({ children, light }: { children: string; light?: boolean }) {
+  return <View style={styles.loadingStatus}>
+    <ActivityIndicator size="small" color={light ? colors.canvas : colors.ink}
+      accessible={false} importantForAccessibility="no" />
+    <Text accessibilityLiveRegion="polite"
+      style={[styles.label, styles.small, light ? styles.light : styles.muted]}>{children}</Text>
+  </View>;
 }
 
 export function Button({ children, onPress, secondary, danger, disabled, accessibilityLabel }: {
@@ -90,6 +99,7 @@ export function Page({ title, subtitle, back, backLabel = 'Go back', inlineHeade
 }
 
 export const styles = StyleSheet.create({
+  loadingStatus: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   page: { flex: 1, backgroundColor: colors.canvas },
   pageContent: { paddingHorizontal: 20, gap: 12 },
   stackedHeader: { gap: 12 },
